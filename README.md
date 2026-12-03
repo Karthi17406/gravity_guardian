@@ -1,6 +1,8 @@
-## Devvit React Starter
+# Gravity Guardian
 
-A starter to build web applications on Reddit's developer platform
+[Play Gravity Guardian in your browser](https://karthi17406.github.io/gravity_guardian/).
+
+Gravity Guardian is a 3D game built for Reddit's developer platform.
 
 - [Devvit](https://developers.reddit.com/): A way to build and deploy immersive games on Reddit
 - [Vite](https://vite.dev/): For compiling the webView
