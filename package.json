@@ -6,6 +6,8 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
+    "build:standalone": "vite build --config vite.standalone.config.ts",
+    "preview:standalone": "vite preview --config vite.standalone.config.ts",
     "deploy": "npm run test:types && npm run lint && devvit upload",
     "dev": "devvit playtest",
     "launch": "npm run deploy && devvit publish",
