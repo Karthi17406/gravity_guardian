@@ -1,0 +1,34 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Local and temporary files
+.DS_Store
+*.log
+*.tmp
+*.swp
+
+# Local environment and credentials
+.env
+.env.*
+.envrc
+.npmrc
+.netrc
+.devvit/
+.aws/
+.ssh/
+secrets/
+credentials/
+secrets.*
+credentials.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
