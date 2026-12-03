@@ -1,6 +1,62 @@
 import * as THREE from 'three';
 
 const MODEL_RADIUS = 0.9;
+const SURFACE_CLEARANCE = 0.008;
+const RIM_RADIUS = 0.91;
+const RIM_TUBE = 0.073;
+const AXES = ['x', 'y', 'z'] satisfies (keyof THREE.Vector3)[];
+
+export const positionGuardianVisual = (
+  target: THREE.Vector3,
+  center: THREE.Vector3,
+  normal: THREE.Vector3,
+  radius: number,
+  support: THREE.Box3,
+  buildings: readonly THREE.Box3[],
+  surfaceParts: ReadonlyMap<THREE.Box3, readonly THREE.Box3[]>
+) => {
+  const axis = normal.x ? 'x' : normal.z ? 'z' : 'y';
+  const sign = normal[axis];
+  const ringRadius = ((RIM_RADIUS + RIM_TUBE) * radius) / MODEL_RADIUS;
+  support.clampPoint(center, target);
+
+  // Keep the ring clear of any trim inside its footprint, including roof caps.
+  const face = (box: THREE.Box3) =>
+    sign * (sign > 0 ? box.max[axis] : box.min[axis]);
+  const overlapsRing = (box: THREE.Box3) => {
+    let distanceSquared = 0;
+    for (const tangent of AXES) {
+      if (tangent === axis) continue;
+      const distance = Math.max(
+        box.min[tangent] - target[tangent],
+        target[tangent] - box.max[tangent],
+        0
+      );
+      distanceSquared += distance ** 2;
+    }
+    return distanceSquared <= ringRadius ** 2;
+  };
+
+  let boundary = -Infinity;
+  for (const part of surfaceParts.get(support) ?? [support]) {
+    if (overlapsRing(part)) boundary = Math.max(boundary, face(part));
+  }
+  if (!Number.isFinite(boundary)) boundary = face(support);
+
+  // An adjoining hull can project across the same ring near a corner or setback.
+  const exterior = Math.max(boundary, center[axis] * sign);
+  for (const building of buildings) {
+    if (building === support || !overlapsRing(building)) continue;
+    for (const part of surfaceParts.get(building) ?? [building]) {
+      const back = sign * (sign > 0 ? part.min[axis] : part.max[axis]);
+      if (back <= exterior && face(part) > boundary && overlapsRing(part)) {
+        boundary = Math.max(boundary, Math.min(face(part), exterior));
+      }
+    }
+  }
+  target[axis] = sign * (boundary + SURFACE_CLEARANCE);
+  return target;
+};
 
 export const createGuardianVisual = (hole: THREE.Group) => {
   const core = new THREE.Mesh(
@@ -26,7 +82,7 @@ export const createGuardianVisual = (hole: THREE.Group) => {
   hole.add(core);
 
   const rim = new THREE.Mesh(
-    new THREE.TorusGeometry(0.91, 0.073, 8, 64),
+    new THREE.TorusGeometry(RIM_RADIUS, RIM_TUBE, 8, 64),
     new THREE.MeshBasicMaterial({ color: 0xba7aff, toneMapped: false })
   );
   rim.rotation.x = Math.PI / 2;
@@ -130,7 +186,8 @@ export const createGuardianVisual = (hole: THREE.Group) => {
       flying: boolean,
       detailed: boolean,
       attached = false,
-      speed = 0
+      speed = 0,
+      onSurface = attached
     ) {
       hole.scale.setScalar(radius / MODEL_RADIUS);
       shape = THREE.MathUtils.lerp(
@@ -139,7 +196,10 @@ export const createGuardianVisual = (hole: THREE.Group) => {
         1 - Math.exp(-12 * delta)
       );
       core.scale.y = shape;
-      core.position.y = flying ? 0.14 : 0.22;
+      const coreHeight = flying ? 0.14 : 0.22;
+      core.position.y = onSurface
+        ? Math.max(coreHeight, 0.88 * shape)
+        : coreHeight;
       surge = Math.max(0, surge - delta * 1.95);
       uniforms.time.value = time;
       uniforms.surge.value = surge;

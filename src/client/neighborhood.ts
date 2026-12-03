@@ -6,7 +6,7 @@ import { createWaterfront } from './waterfront';
 import { createCityAtmosphere } from './cityAtmosphere';
 import { createCityCamera } from './cityCamera';
 import { addCityContactShadows } from './contactShadows';
-import { createGuardianVisual } from './guardianVisual';
+import { createGuardianVisual, positionGuardianVisual } from './guardianVisual';
 import { createGuardianMotion, type MovementMode } from './guardianMotion';
 import { createCityDefense, type DefenseMessage, type DefenseProgress } from './cityDefense';
 import { createPredictionMap } from './predictionMap';
@@ -30,6 +30,8 @@ export type NeighborhoodProgress = DefenseProgress & ReturnType<ReturnType<typeo
   altitude: number;
 
 };
+
+const facadeParts = new WeakMap<THREE.Object3D, THREE.Object3D[]>();
 
 const ROAD_WIDTH = 8;
 const START: Point = { x: -18, z: 0 };
@@ -97,6 +99,7 @@ const addBuilding = (
     hospital?: boolean;
   }
 ) => {
+  const firstPart = group.children.length;
   const wall = addSurfaceDetail(makeMaterial(color), 'facade');
   const glass = new THREE.MeshPhysicalMaterial({
     color: 0x597483, roughness: 0.19, metalness: 0.18,
@@ -175,13 +178,20 @@ const addBuilding = (
       box(group, [x, brickY, z - depth / 2 - 0.04], [width, 0.045, 0.07], sash);
     }
   }
+  facadeParts.set(
+    shell,
+    group.children.slice(firstPart).flatMap((part) =>
+      part === shell ? shell.children : [part]
+    )
+  );
+  return shell;
 };
 
 const addHospital = (group: THREE.Group) => {
   const white = makeMaterial(0xf0eee4);
   const red = makeMaterial(0xc95045);
   const glass = makeMaterial(0xa6c9d0, 0.28);
-  addBuilding(group, {
+  const shell = addBuilding(group, {
     x: -10,
     z: -13,
     width: 8,
@@ -191,6 +201,7 @@ const addHospital = (group: THREE.Group) => {
     floors: 2,
     hospital: true,
   });
+  const firstDetail = group.children.length;
   box(group, [-10, 8.05, -13], [7, 2.2, 6], white);
   box(group, [-10, 8.1, -9.93], [2.4, 0.45, 0.18], red);
   box(group, [-10, 8.1, -9.91], [0.45, 1.9, 0.18], red);
@@ -202,10 +213,11 @@ const addHospital = (group: THREE.Group) => {
   box(group, [-10, 4.65, -18.34], [4.8, 0.85, 0.2], sign);
   box(group, [-10, 4.65, -18.48], [0.28, 0.55, 0.1], red);
   box(group, [-10, 4.65, -18.48], [0.68, 0.2, 0.1], red);
+  facadeParts.get(shell)?.push(...group.children.slice(firstDetail));
 };
 
 const addCafe = (group: THREE.Group) => {
-  addBuilding(group, {
+  const shell = addBuilding(group, {
     x: 7,
     z: -13,
     width: 10,
@@ -214,6 +226,7 @@ const addCafe = (group: THREE.Group) => {
     color: 0xd9a77d,
     floors: 1,
   });
+  const firstDetail = group.children.length;
   const cream = makeMaterial(0xffedcf);
   const red = makeMaterial(0xb54e3e);
   box(group, [7, 2.45, -17.14], [4.2, 2.8, 0.18], makeMaterial(0x87a9ac, 0.35));
@@ -226,6 +239,7 @@ const addCafe = (group: THREE.Group) => {
     box(group, [stripeX, 3.89, -18.15], [0.45, 0.65, 0.14], stripe % 2 === 0 ? red : cream);
   }
   box(group, [7, 5.15, -17.2], [6.8, 0.55, 0.22], makeMaterial(0xf3ddbd));
+  facadeParts.get(shell)?.push(...group.children.slice(firstDetail));
 };
 
 const addCar = (group: THREE.Group, x: number, z: number) => {
@@ -266,7 +280,7 @@ const addDeliveryVan = (group: THREE.Group, x: number, z: number, color: number)
 };
 
 const addMarketShop = (group: THREE.Group, x: number, z: number, color: number, awningColor: number) => {
-  addBuilding(group, {
+  const shell = addBuilding(group, {
     x,
     z,
     width: 7,
@@ -275,6 +289,7 @@ const addMarketShop = (group: THREE.Group, x: number, z: number, color: number, 
     color,
     floors: 1,
   });
+  const firstDetail = group.children.length;
   const awning = makeMaterial(0xffe6c6);
   const stripe = makeMaterial(awningColor);
   box(group, [x, 3.8, z - 3.45], [5.4, 0.16, 1.05], awning).rotation.x = -0.1;
@@ -284,6 +299,7 @@ const addMarketShop = (group: THREE.Group, x: number, z: number, color: number, 
     box(group, [stripeX, 3.57, z - 3.96], [0.42, 0.5, 0.12], index % 2 === 0 ? stripe : awning);
   }
   box(group, [x, 2.3, z - 3.12], [3.2, 2.4, 0.14], makeMaterial(0x8db0ad, 0.32));
+  facadeParts.get(shell)?.push(...group.children.slice(firstDetail));
 };
 
 const addDirectionSign = (group: THREE.Group, x: number, z: number, label: string) => {
@@ -912,7 +928,9 @@ export const createNeighborhood = (
 
 
   const hole = new THREE.Group();
-  const visual = createGuardianVisual(hole);
+  const appearance = new THREE.Group();
+  hole.add(appearance);
+  const visual = createGuardianVisual(appearance);
   const lens = new THREE.Mesh(
     new THREE.TorusGeometry(1.02, 0.11, 8, 48),
     new THREE.MeshPhysicalMaterial({
@@ -922,7 +940,7 @@ export const createNeighborhood = (
   lens.rotation.x = Math.PI / 2;
   lens.position.y = 0.09;
   lens.visible = false;
-  hole.add(lens);
+  appearance.add(lens);
   hole.position.set(START.x, 0.15, START.z);
   scene.add(hole);
 
@@ -979,19 +997,51 @@ export const createNeighborhood = (
   const obstacles = [...metro.obstacles];
   const movingHulls = [...metro.movingHulls];
   const roadSurfaces: THREE.Mesh[] = [];
+  const surfaceParts = metro.surfaceParts;
+  const instanceTransform = new THREE.Matrix4();
+  const collectSurfaceParts = (parts: readonly THREE.Object3D[]) =>
+    parts.flatMap((part) => {
+      if (!(part instanceof THREE.InstancedMesh))
+        return [new THREE.Box3().setFromObject(part)];
+      part.geometry.computeBoundingBox();
+      const bounds = part.geometry.boundingBox;
+      if (!bounds) return [];
+      return Array.from({ length: part.count }, (_, index) => {
+        part.getMatrixAt(index, instanceTransform);
+        instanceTransform.premultiply(part.matrixWorld);
+        return bounds.clone().applyMatrix4(instanceTransform);
+      });
+    });
   scene.updateMatrixWorld(true);
   scene.traverse((object) => {
     if (object.name === 'Playable road' && object instanceof THREE.Mesh) roadSurfaces.push(object);
     if (object.name === 'Building collision hull') {
       const box = new THREE.Box3().setFromObject(object);
       obstacles.push(box);
+      const parts = facadeParts.get(object);
+      if (parts) surfaceParts.set(box, collectSurfaceParts(parts));
       if (object.parent instanceof THREE.Group && city.sites.some(site => site.root === object.parent)) {
         movingHulls.push({ box, root: object.parent });
       }
     }
   });
   addCityContactShadows(scene, obstacles);
-  const scalable = movingHulls.map(({box, root}) => ({box, root, bottom: box.min.y, top: box.max.y}));
+  for (const { box, root } of metro.movingHulls) {
+    const facade = root.children.filter(
+      (part) =>
+        part instanceof THREE.Mesh && part.geometry instanceof THREE.BoxGeometry
+    );
+    surfaceParts.set(box, collectSurfaceParts(facade));
+  }
+  const scalable = movingHulls.map(({ box, root }) => ({
+    root,
+    parts: [box, ...(surfaceParts.get(box) ?? [])].map((bounds) => ({
+      bounds,
+      bottom: bounds.min.y,
+      top: bounds.max.y,
+    })),
+    scale: root.scale.y,
+  }));
   const harborBounds = new THREE.Box3().setFromObject(city.harborLand);
   const waterBounds = city.waterSurfaces.map(surface => new THREE.Box3().setFromObject(surface));
   const drawMap = createPredictionMap(mapCanvas, harborBounds, metro.groundBounds, waterBounds, obstacles);
@@ -1025,6 +1075,7 @@ export const createNeighborhood = (
     new THREE.Vector3(74, 0.15, -26),
   ], obstacles);
   const visualNormal = new THREE.Vector3();
+  const visualContact = new THREE.Vector3();
   const visualPose = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
   let lastMode: MovementMode = motion.mode;
@@ -1040,6 +1091,10 @@ export const createNeighborhood = (
   publishProgress();
 
   const keys = new Set<string>();
+  const gameKeys = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    'KeyE', 'KeyQ', 'ShiftLeft', 'ShiftRight', 'Space',
+  ]);
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   const aim = new THREE.Vector3();
@@ -1077,16 +1132,17 @@ export const createNeighborhood = (
   resize();
 
   const handleKeyDown = (event: KeyboardEvent) => {
-    const validKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyE', 'KeyQ'];
+    const code = event.key.startsWith('Arrow') ? event.key : event.code;
     if (paused || ended || (event.target instanceof HTMLElement && event.target.closest('input, select, textarea'))) return;
     if (event.code === 'Space' && event.target instanceof HTMLElement && event.target.closest('button')) return;
-    if (!validKeys.includes(event.code) && event.code !== 'ShiftLeft' && event.code !== 'ShiftRight' && event.code !== 'Space') return;
+    if (!gameKeys.has(code)) return;
     event.preventDefault();
+    if (keys.has(code)) return;
+    keys.add(code);
     audio.unlock();
-    keys.add(event.code);
   };
   const handleKeyUp = (event: KeyboardEvent) => {
-    keys.delete(event.code);
+    keys.delete(event.key.startsWith('Arrow') ? event.key : event.code);
   };
   const handleBlur = () => {
     keys.clear();
@@ -1207,13 +1263,6 @@ export const createNeighborhood = (
       if (motion.mode === 'Wall' && lastMode !== 'Wall') visual.burst(0.43);
       lastMode = motion.mode;
     }
-    visualNormal.copy(motion.normal);
-    if (motion.mode === 'Flight') {
-      visualNormal.subVectors(camera.position, hole.position).normalize();
-      if (visualNormal.y < 0) visualNormal.negate();
-    }
-    visualPose.setFromUnitVectors(up, visualNormal);
-    hole.quaternion.slerp(visualPose, 1 - Math.exp(-delta * 15));
     let attracting = false;
 
     for (let index = collectibles.length - 1; index >= 0; index -= 1) {
@@ -1264,14 +1313,41 @@ export const createNeighborhood = (
     const gravity = gravityHeld || keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('Space');
     const strength = defense.update(delta, cityTime, hole.position, playerRadius, gravity, detail, onMessage, phase === 'RESCUE');
     let changedHull = false;
-    for (const { box, root, bottom, top } of scalable) {
-      const height = top * root.scale.y;
-      if (box.max.y === height) continue;
-      box.min.y = bottom * root.scale.y;
-      box.max.y = height;
+    for (const hull of scalable) {
+      const scale = hull.root.scale.y;
+      if (hull.scale === scale) continue;
+      hull.scale = scale;
+      for (const { bounds, bottom, top } of hull.parts) {
+        bounds.min.y = bottom * scale;
+        bounds.max.y = top * scale;
+      }
       changedHull = true;
     }
     if (changedHull) motion.reconcileBounds(playerRadius);
+    const surface = motion.surface;
+    visualNormal.copy(motion.normal);
+    if (motion.mode === 'Flight') {
+      visualNormal.subVectors(camera.position, hole.position).normalize();
+      if (visualNormal.y < 0) visualNormal.negate();
+    }
+    visualPose.setFromUnitVectors(up, visualNormal);
+    if (surface) {
+      positionGuardianVisual(
+        visualContact,
+        hole.position,
+        visualNormal,
+        playerRadius,
+        surface,
+        obstacles,
+        surfaceParts
+      );
+      appearance.position.subVectors(visualContact, hole.position);
+      appearance.quaternion.copy(visualPose);
+    } else {
+      appearance.position.set(0, 0, 0);
+      appearance.quaternion.slerp(visualPose, 1 - Math.exp(-delta * 15));
+    }
+    lens.position.y = surface ? 0.11 : 0.09;
     if (cityTime >= nextPrediction || defense.outcome !== 'active') {
       nextPrediction = cityTime + 0.1;
       predictedImpacts = defense.predictedImpacts(hole.position, playerRadius, gravity, delta);
@@ -1280,7 +1356,17 @@ export const createNeighborhood = (
     mission.finish(defense.outcome);
     audio.update(mission.phase);
     if (defense.outcome !== 'active') audio.play(defense.outcome);
-    visual.update(delta, cityTime, playerRadius, Math.max(strength, attracting ? 0.44 : 0), motion.mode === 'Flight', detail, motion.mode === 'Wall', motion.velocity.length());
+    visual.update(
+      delta,
+      cityTime,
+      playerRadius,
+      Math.max(strength, attracting ? 0.44 : 0),
+      motion.mode === 'Flight',
+      detail,
+      motion.mode === 'Wall',
+      motion.velocity.length(),
+      !!surface
+    );
     lens.visible = detail && strength > 0.65;
     ended = defense.outcome !== 'active';
     if (ended || cityTime >= nextHud) {

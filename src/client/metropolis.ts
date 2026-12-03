@@ -69,7 +69,21 @@ export const createMetropolis = (
   const streets: Part[] = [];
   const lights: Part[] = [];
   const obstacles: THREE.Box3[] = [];
+  const surfaceParts = new Map<THREE.Box3, THREE.Box3[]>();
   const movingHulls: { box: THREE.Box3; root: THREE.Group }[] = [];
+
+  const boundsForPart = (
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number
+  ) =>
+    new THREE.Box3(
+      new THREE.Vector3(x - w / 2, y - h / 2, z - d / 2),
+      new THREE.Vector3(x + w / 2, y + h / 2, z + d / 2)
+    );
 
   const collider = (
     x: number,
@@ -79,10 +93,7 @@ export const createMetropolis = (
     h: number,
     d: number
   ) => {
-    const box = new THREE.Box3(
-      new THREE.Vector3(x - w / 2, y - h / 2, z - d / 2),
-      new THREE.Vector3(x + w / 2, y + h / 2, z + d / 2)
-    );
+    const box = boundsForPart(x, y, z, w, h, d);
     obstacles.push(box);
     return box;
   };
@@ -319,10 +330,13 @@ export const createMetropolis = (
           continue;
         }
 
-        buildingShells.push(
+        const masonry: Part[] = [
           [bx, h / 2, z, w, h, d, color],
-          [bx, h + 0.26, z, w + 0.55, 0.52, d + 0.55, 0xa3b1b7]
-        );
+          [bx, h + 0.26, z, w + 0.55, 0.52, d + 0.55, 0xa3b1b7],
+        ];
+        buildingShells.push(...masonry);
+        const firstTrim = solid.length;
+        const firstLight = lights.length;
         if (tower && row < 3 && (row + column) % 3 === 1) {
           solid.push([bx, h + 2.9, z, w * 0.68, 5.2, d * 0.63, color]);
           solid.push([bx, h + 5.6, z, w * 0.7, 0.35, d * 0.66, 0x9baeb9]);
@@ -357,6 +371,7 @@ export const createMetropolis = (
         const tileKey = `${Math.floor(column / 2)}:${row}`;
         const windows = facadeTiles.get(tileKey) ?? [];
         facadeTiles.set(tileKey, windows);
+        const firstWindow = windows.length;
         if (tower && row < 3) {
           for (const offset of [-0.33, -0.16, 0, 0.16, 0.33]) {
             solid.push(
@@ -441,6 +456,15 @@ export const createMetropolis = (
               0xccbab0,
             ]);
         }
+        surfaceParts.set(
+          shell,
+          [
+            ...masonry,
+            ...solid.slice(firstTrim),
+            ...windows.slice(firstWindow),
+            ...lights.slice(firstLight),
+          ].map(([x, y, z, w, h, d]) => boundsForPart(x, y, z, w, h, d))
+        );
       }
     }
   }
@@ -609,6 +633,7 @@ export const createMetropolis = (
   return {
     sites,
     obstacles,
+    surfaceParts,
     movingHulls,
     groundBounds,
     dispose() {

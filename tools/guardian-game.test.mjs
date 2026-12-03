@@ -10,7 +10,10 @@ import {
   Scene,
   Vector3,
 } from 'three';
-import { createGuardianVisual } from '../src/client/guardianVisual.ts';
+import {
+  createGuardianVisual,
+  positionGuardianVisual,
+} from '../src/client/guardianVisual.ts';
 import { createGuardianMotion } from '../src/client/guardianMotion.ts';
 import { createCityCamera } from '../src/client/cityCamera.ts';
 import {
@@ -711,4 +714,191 @@ test('a steered asteroid prediction uses the same world point as the actual impa
     ) < 1e-7
   );
   assert.deepEqual(defense.predictedImpacts(guardian, 0.52, false, frame), []);
+});
+
+test('wall graphics touch each facade while the collision center retains clearance', () => {
+  const facade = new Box3(
+    new Vector3(-3.75, 0, -3.75),
+    new Vector3(3.75, 14.75, 3.75)
+  );
+  const trim = new Box3(new Vector3(-1, 3, 3.75), new Vector3(1, 5, 4.15));
+  const parts = new Map([[roof, [facade, trim]]]);
+  const rendered = new Vector3();
+
+  for (const [x, z] of [
+    [-1, 0],
+    [1, 0],
+    [0, -1],
+    [0, 1],
+  ]) {
+    const position = new Vector3(4.7 * x, 4, 4.7 * z);
+    const motion = createGuardianMotion(position, () => true, [], [roof]);
+    motion.update(frame, new Vector3());
+    assert.equal(motion.mode, 'Wall');
+    assert.equal(motion.surface, roof);
+    assert.deepEqual(motion.normal.toArray(), [x, 0, z]);
+    const physicsPosition = position.clone();
+    positionGuardianVisual(
+      rendered,
+      position,
+      motion.normal,
+      0.55,
+      motion.surface,
+      [roof],
+      parts
+    );
+    const wallPosition = z === 1 ? 4.15 : 3.75;
+    assert.ok(
+      Math.abs(rendered.dot(motion.normal) - wallPosition - 0.008) < 1e-8
+    );
+    assert.equal(rendered.y, position.y);
+    assert.deepEqual(position.toArray(), physicsPosition.toArray());
+    assert.ok(roof.distanceToPoint(position) > 0.55);
+  }
+});
+
+test('wall visuals share the convex corner and leave the rooftop exterior intact', () => {
+  const wall = new Box3(new Vector3(-4, 0, -4), new Vector3(4, 15, 4));
+  const model = new Group();
+  const visual = createGuardianVisual(model);
+  const position = new Vector3(-4.7, 6, 0);
+  const motion = createGuardianMotion(position, () => true, [], [wall]);
+  const right = new Vector3(1, 0, 1).normalize();
+  const rendered = new Vector3();
+  const parts = new Map();
+  motion.update(frame, new Vector3());
+  for (let i = 0; i < 75 && !motion.normal.z; i++) {
+    motion.update(frame, right, 0, 1, 0.55, right);
+    positionGuardianVisual(
+      rendered,
+      position,
+      motion.normal,
+      0.55,
+      wall,
+      [wall],
+      parts
+    );
+    assert.ok(wall.distanceToPoint(rendered) >= 0.007);
+  }
+  assert.deepEqual(motion.normal.toArray(), [0, 0, 1]);
+  assert.ok(Math.abs(rendered.x - wall.min.x) < 0.001);
+  assert.ok(rendered.z > wall.max.z);
+
+  const forward = new Vector3(0, 0, -1);
+  for (let i = 0; i < 180 && motion.mode === 'Wall'; i++) {
+    motion.update(frame, forward, 1);
+    assert.ok(wall.distanceToPoint(position) >= 0.55);
+  }
+  assert.equal(motion.mode, 'Roof');
+  positionGuardianVisual(
+    rendered,
+    position,
+    motion.normal,
+    0.55,
+    wall,
+    [wall],
+    parts
+  );
+  assert.ok(Math.abs(rendered.y - 15.008) < 1e-8);
+
+  // A just-landed visual can still be round from flight. Its back stays outside.
+  visual.update(0.25, 0, 0.55, 0, true, true);
+  visual.update(frame, 0, 0.55, 0, false, true, false, 0, true);
+  const [core] = model.children;
+  assert.ok(core.position.y >= 0.88 * core.scale.y);
+});
+
+test('the occlusion outline does not hold the solid rim away from a wall above a lower roof', () => {
+  const lowRoof = new Box3(new Vector3(-2, 0, 3), new Vector3(2, 5.4, 7));
+  const center = new Vector3(0, 6, 4.61);
+  const contact = positionGuardianVisual(
+    new Vector3(),
+    center,
+    new Vector3(0, 0, 1),
+    0.52,
+    roof,
+    [roof, lowRoof],
+    new Map()
+  );
+  assert.ok(Math.abs(contact.z - 4.008) < 1e-8);
+});
+
+test('one held sideways command crosses an edge-on corner without losing a step', () => {
+  const position = new Vector3(-4.7, 4, 3.2);
+  const motion = createGuardianMotion(position, () => true, [], [roof]);
+  const right = new Vector3(0, 0, 1);
+  const idle = new Vector3();
+  motion.update(frame, idle);
+  assert.deepEqual(motion.normal.toArray(), [-1, 0, 0]);
+  for (let i = 0; i < 40; i++) {
+    const prior = position.clone();
+    motion.update(frame, right, 0, 1, 0.55, right);
+    assert.ok(prior.distanceTo(position) > 0.01, `stalled at frame ${i}`);
+    assert.ok(roof.distanceToPoint(position) >= 0.55);
+    assert.equal(motion.mode, 'Wall');
+  }
+  assert.deepEqual(motion.normal.toArray(), [0, 0, 1]);
+  const stopped = position.clone();
+  motion.update(frame, idle);
+  assert.ok(position.distanceTo(stopped) < 1e-8);
+  motion.update(0.12, right.clone().negate(), 0, -1, 0.55, right);
+  assert.ok(position.x < stopped.x);
+});
+
+test('held sideways motion slides across a seam between coplanar walls', () => {
+  const adjoining = roof.clone().translate(new Vector3(0, 0, 8));
+  const position = new Vector3(-4.7, 4, 2);
+  const motion = createGuardianMotion(
+    position,
+    () => true,
+    [],
+    [roof, adjoining]
+  );
+  const right = new Vector3(0, 0, 1);
+  motion.update(frame, new Vector3());
+  for (let i = 0; i < 40; i++) {
+    const prior = position.z;
+    motion.update(frame, right, 0, 1, 0.55, right);
+    assert.ok(position.z > prior);
+    assert.deepEqual(motion.normal.toArray(), [-1, 0, 0]);
+    assert.ok(
+      [roof, adjoining].every((box) => box.distanceToPoint(position) >= 0.55)
+    );
+  }
+  assert.equal(motion.surface, adjoining);
+  assert.ok(position.z > adjoining.min.z + 2);
+});
+
+test('held down transfers from a tall wall to a lower rooftop and keeps moving', () => {
+  const lower = new Box3(new Vector3(-9, 0, -3), new Vector3(-4, 6, 3));
+  const position = new Vector3(-4.7, 10, 0);
+  const motion = createGuardianMotion(position, () => true, [], [roof, lower]);
+  const back = new Vector3(-1, 0, 0);
+  motion.update(frame, new Vector3());
+  let crossedRoof = false;
+  for (let i = 0; i < 150 && motion.mode !== 'Ground'; i++) {
+    motion.update(frame, back, -1);
+    if (motion.mode === 'Roof' && motion.surface === lower) crossedRoof = true;
+    assert.ok(
+      [roof, lower].every((box) => box.distanceToPoint(position) >= 0.55)
+    );
+  }
+  assert.ok(crossedRoof);
+  assert.equal(motion.mode, 'Ground');
+  assert.ok(position.x < lower.min.x);
+});
+
+test('diagonal input keeps climbing until the guardian has crossed the roof lip', () => {
+  const position = new Vector3(-4.7, 14, 0);
+  const motion = createGuardianMotion(position, () => true, [], [roof]);
+  const right = new Vector3(0, 0, 1);
+  const diagonal = new Vector3(1, 0, 1);
+  motion.update(frame, new Vector3());
+  for (let i = 0; i < 30 && position.x <= roof.min.x; i++) {
+    motion.update(frame, diagonal, 1, 1, 0.55, right);
+    assert.ok(roof.distanceToPoint(position) >= 0.55);
+    assert.ok(motion.mode === 'Wall' || motion.mode === 'Roof');
+  }
+  assert.equal(motion.mode, 'Roof');
+  assert.ok(position.x > roof.min.x);
 });
