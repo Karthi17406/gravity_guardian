@@ -21,7 +21,7 @@ export const GameModeMenu = ({
     >
       <header>
         <h2 id="mode-title">Choose your game mode</h2>
-        <button autoFocus onClick={onClose}>
+        <button autoFocus data-audio-cue="navigate" onClick={onClose}>
           Back
         </button>
       </header>

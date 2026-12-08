@@ -1,6 +1,9 @@
 import type { MissionPhase } from './mission';
 
+export type UiCue = 'navigate' | 'select';
+
 type Cue =
+  | UiCue
   | 'collect'
   | 'asteroid'
   | 'intercept'
@@ -22,6 +25,11 @@ export const DEFAULT_AUDIO: AudioSettings = {
 };
 
 const cues: Record<Cue, Voice[]> = {
+  navigate: [['sine', 392, 523.25, 0.1, 0.035]],
+  select: [
+    ['triangle', 523.25, 659.25, 0.09, 0.04],
+    ['sine', 659.25, 783.99, 0.13, 0.018, 0.035],
+  ],
   collect: [
     ['sine', 640, 170, 0.17, 0.16],
     ['triangle', 560, 1100, 0.14, 0.09, 0.075],
@@ -170,59 +178,78 @@ export const createMissionAudio = (pace = 1) => {
     flightFilter.frequency.setTargetAtTime(180 + proximity * 570, now, 0.25);
   };
 
-  return {
-    unlock() {
-      if (typeof AudioContext === 'undefined') return;
-      try {
-        if (!context) {
-          context = new AudioContext();
-          effects = context.createGain();
-          music = context.createGain();
-          noise = context.createBuffer(
-            1,
-            Math.ceil(context.sampleRate * 0.66),
-            context.sampleRate
-          );
-          const samples = noise.getChannelData(0);
-          for (let i = 0; i < samples.length; i++)
-            samples[i] = Math.random() * 2 - 1;
-          const flight = context.createBufferSource();
-          flight.buffer = noise;
-          flight.loop = true;
-          flightFilter = context.createBiquadFilter();
-          flightFilter.type = 'lowpass';
-          flightFilter.frequency.value = 180;
-          flightGain = context.createGain();
-          flightGain.gain.value = 0;
-          flight.connect(flightFilter).connect(flightGain).connect(effects);
-          flight.start();
-          const limiter = context.createDynamicsCompressor();
-          effects.connect(limiter);
-          music.connect(limiter);
-          limiter.connect(context.destination);
-          apply();
-        }
-        if (context.state === 'suspended')
-          void context.resume().catch(() => {});
-      } catch {
-        /* Embedded playback can be unavailable. */
+  const unlock = () => {
+    if (typeof AudioContext === 'undefined') return;
+    try {
+      if (!context) {
+        context = new AudioContext();
+        effects = context.createGain();
+        music = context.createGain();
+        noise = context.createBuffer(
+          1,
+          Math.ceil(context.sampleRate * 0.66),
+          context.sampleRate
+        );
+        const samples = noise.getChannelData(0);
+        for (let i = 0; i < samples.length; i++)
+          samples[i] = Math.random() * 2 - 1;
+        const flight = context.createBufferSource();
+        flight.buffer = noise;
+        flight.loop = true;
+        flightFilter = context.createBiquadFilter();
+        flightFilter.type = 'lowpass';
+        flightFilter.frequency.value = 180;
+        flightGain = context.createGain();
+        flightGain.gain.value = 0;
+        flight.connect(flightFilter).connect(flightGain).connect(effects);
+        flight.start();
+        const limiter = context.createDynamicsCompressor();
+        effects.connect(limiter);
+        music.connect(limiter);
+        limiter.connect(context.destination);
+        apply();
       }
-    },
+      if (context.state === 'suspended') void context.resume().catch(() => {});
+    } catch {
+      /* Embedded playback can be unavailable. */
+    }
+  };
+
+  const playCue = (cue: Cue) => {
+    if (context?.state !== 'running' || !effects || settings.muted) return;
+    const pickup = cue === 'collect';
+    if (pickup && context.currentTime - lastPickup < 0.065) return;
+    if (pickup) lastPickup = context.currentTime;
+    const variation = pickup ? 0.87 + Math.random() * 0.28 : 1;
+    if (pickup || cue === 'asteroid' || cue === 'destroy' || cue === 'impact')
+      texture(effects, pickup);
+    for (const part of cues[cue]) voice(effects, part, variation);
+  };
+
+  const playUiCue = (cue: UiCue) => {
+    unlock();
+    if (!context || settings.muted) return;
+    if (context.state === 'running') {
+      playCue(cue);
+      return;
+    }
+    void context
+      .resume()
+      .then(() => playCue(cue))
+      .catch((error: unknown) => {
+        console.warn('Interface audio could not start.', error);
+      });
+  };
+
+  return {
+    unlock,
     configure(value: AudioSettings) {
       settings = value;
       apply();
     },
     meteorFlight,
-    play(cue: Cue) {
-      if (context?.state !== 'running' || !effects || settings.muted) return;
-      const pickup = cue === 'collect';
-      if (pickup && context.currentTime - lastPickup < 0.065) return;
-      if (pickup) lastPickup = context.currentTime;
-      const variation = pickup ? 0.87 + Math.random() * 0.28 : 1;
-      if (pickup || cue === 'asteroid' || cue === 'destroy' || cue === 'impact')
-        texture(effects, pickup);
-      for (const part of cues[cue]) voice(effects, part, variation);
-    },
+    play: playCue,
+    playUiCue,
     update(next: MissionPhase) {
       if (context?.state !== 'running' || !music) return;
       if (phase !== next) {

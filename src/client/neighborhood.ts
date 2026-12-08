@@ -22,7 +22,11 @@ import { createCityEffects, type ImpactForecast } from './cityEffects';
 import { createPredictionMap } from './predictionMap';
 import { createMetropolis } from './metropolis';
 import { CLEANUP_SECONDS, createMission } from './mission';
-import { createMissionAudio, type AudioSettings } from './missionAudio';
+import {
+  createMissionAudio,
+  type AudioSettings,
+  type UiCue,
+} from './missionAudio';
 import {
   cleanersRoute,
   chaosTimeline,
@@ -1343,7 +1347,13 @@ export const createNeighborhood = (
 
   const camera = new THREE.PerspectiveCamera(49, 1, 0.25, 1500);
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+  const coarsePointer = window.matchMedia('(pointer: coarse)').matches;
+  const lowPowerTouchDevice =
+    coarsePointer &&
+    navigator.hardwareConcurrency > 0 &&
+    navigator.hardwareConcurrency <= 4;
+  const maxPixelRatio = lowPowerTouchDevice ? 1.2 : coarsePointer ? 1.35 : 1.5;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, maxPixelRatio));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.14;
@@ -1747,6 +1757,7 @@ export const createNeighborhood = (
     const height = container.clientHeight;
     if (width === 0 || height === 0) return;
     camera.aspect = width / height;
+    camera.fov = width < height ? 56 : 49;
     camera.updateProjectionMatrix();
     renderer.setSize(width, height, false);
     viewDirty = true;
@@ -2384,6 +2395,9 @@ export const createNeighborhood = (
     setAudio(settings: AudioSettings) {
       audio.configure(settings);
     },
+    playUiCue(cue: UiCue) {
+      audio.playUiCue(cue);
+    },
     setPaused(active: boolean) {
       if (paused && !active) previousTime = undefined;
       paused = active;
@@ -2394,7 +2408,7 @@ export const createNeighborhood = (
     setDetail(enabled: boolean) {
       detail = enabled;
       renderer.setPixelRatio(
-        Math.min(window.devicePixelRatio, enabled ? 1.5 : 1)
+        Math.min(window.devicePixelRatio, enabled ? maxPixelRatio : 1)
       );
       renderer.shadowMap.enabled = enabled;
       renderer.transmissionResolutionScale = enabled ? 0.5 : 1;
