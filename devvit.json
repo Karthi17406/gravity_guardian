@@ -13,6 +13,7 @@
       }
     }
   },
+  "permissions": { "redis": true },
   "server": {
     "dir": "dist/server",
     "entry": "index.cjs"
@@ -20,15 +21,15 @@
   "menu": {
     "items": [
       {
-        "label": "Create a new post",
-        "description": "gravity-guardian",
+        "label": "Create a game post",
+        "description": "Post Gravity Guardian to this community",
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/post-create"
       },
       {
-        "label": "Example form",
-        "description": "Show a simple form",
+        "label": "Preview a message",
+        "description": "Check how a message will appear",
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/example-form"

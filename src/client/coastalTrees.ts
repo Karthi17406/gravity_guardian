@@ -145,23 +145,35 @@ export const createCoastalTrees = (scene: THREE.Group) => {
     crowns.forEach(({ color }, index) => leaves.setColorAt(index, color));
     scene.add(wood, leaves);
     let last = -Infinity;
-    const update = (time: number) => {
+    const pull = new THREE.Vector3();
+    const bend = (point: THREE.Vector3, hole?: THREE.Vector3) => {
+      pull.set(0, 0, 0);
+      if (!hole) return pull;
+      pull.subVectors(hole, point);
+      const strength = Math.max(0, 1 - pull.length() / 15);
+      pull.y = 0;
+      return pull
+        .normalize()
+        .multiplyScalar(strength * strength * Math.min(0.52, point.y * 0.075));
+    };
+    const update = (time: number, hole?: THREE.Vector3) => {
       if (time - last < 1 / 24) return;
       last = time;
       limbs.forEach(({ start, end, radius, phase, flex }, index) => {
-        tip.copy(end);
+        tip.copy(end).add(bend(end, hole));
+        dummy.position.copy(start).add(bend(start, hole));
         tip.x += Math.sin(time * 1.3 + phase) * flex;
         tip.z += Math.sin(time * 1.06 + phase) * flex;
-        direction.subVectors(tip, start);
+        direction.subVectors(tip, dummy.position);
         const length = direction.length();
-        dummy.position.copy(start).lerp(tip, 0.5);
+        dummy.position.lerp(tip, 0.5);
         dummy.quaternion.setFromUnitVectors(up, direction.normalize());
         dummy.scale.set(radius, length, radius);
         dummy.updateMatrix();
         wood.setMatrixAt(index, dummy.matrix);
       });
       crowns.forEach(({ position, size, angle, phase }, index) => {
-        dummy.position.copy(position);
+        dummy.position.copy(position).add(bend(position, hole));
         dummy.position.x += Math.sin(time * 1.3 + phase) * 0.07;
         dummy.position.z += Math.sin(time * 1.06 + phase) * 0.07;
         dummy.rotation.set(
@@ -179,8 +191,8 @@ export const createCoastalTrees = (scene: THREE.Group) => {
     update(0);
     wood.computeBoundingSphere();
     leaves.computeBoundingSphere();
-    if (wood.boundingSphere) wood.boundingSphere.radius += 0.25;
-    if (leaves.boundingSphere) leaves.boundingSphere.radius += 0.25;
+    if (wood.boundingSphere) wood.boundingSphere.radius += 0.8;
+    if (leaves.boundingSphere) leaves.boundingSphere.radius += 0.8;
     return update;
   };
 

@@ -14,8 +14,8 @@ forms.post('/example-submit', async (c) => {
   return c.json<UiResponse>(
     {
       showToast: trimmedMessage
-        ? `Form says: ${trimmedMessage}`
-        : 'Form submitted with no message',
+        ? trimmedMessage
+        : 'Enter a message to preview.',
     },
     200
   );

@@ -42,8 +42,14 @@ const cues: Record<Cue, Voice[]> = {
     ['triangle', 185, 415, 0.7, 0.19],
     ['triangle', 220, 490, 0.55, 0.19, 0.52],
   ],
-  approach: [['sine', 85, 160, 0.54, 0.12]],
-  impact: [['triangle', 98, 26, 0.55, 0.29]],
+  approach: [
+    ['sine', 85, 160, 0.54, 0.12],
+    ['triangle', 240, 190, 0.32, 0.07, 0.14],
+  ],
+  impact: [
+    ['triangle', 98, 26, 0.55, 0.29],
+    ['sine', 52, 25, 0.73, 0.16, 0.018],
+  ],
   destroy: [
     ['sawtooth', 53, 24, 0.55, 0.12],
     ['sine', 72, 27, 0.8, 0.33],
@@ -60,11 +66,15 @@ const cues: Record<Cue, Voice[]> = {
   ],
 };
 
-export const createMissionAudio = () => {
+export const createMissionAudio = (pace = 1) => {
   let context: AudioContext | undefined;
   let effects: GainNode | undefined;
   let music: GainNode | undefined;
   let noise: AudioBuffer | undefined;
+  let flightGain: GainNode | undefined;
+  let flightFilter: BiquadFilterNode | undefined;
+  let lastFlightUpdate = -Infinity;
+  let lastFlightProximity = 0;
   let settings = DEFAULT_AUDIO;
   let phase: MissionPhase | undefined;
   let bar = 0;
@@ -149,6 +159,17 @@ export const createMissionAudio = () => {
     phase = undefined;
   };
 
+  const meteorFlight = (proximity: number) => {
+    if (context?.state !== 'running' || !flightGain || !flightFilter) return;
+    const now = context.currentTime;
+    if (proximity === 0 && lastFlightProximity === 0) return;
+    if (proximity > 0 && now - lastFlightUpdate < 0.06) return;
+    lastFlightUpdate = now;
+    lastFlightProximity = proximity;
+    flightGain.gain.setTargetAtTime(proximity ** 2 * 0.17, now, 0.18);
+    flightFilter.frequency.setTargetAtTime(180 + proximity * 570, now, 0.25);
+  };
+
   return {
     unlock() {
       if (typeof AudioContext === 'undefined') return;
@@ -165,6 +186,16 @@ export const createMissionAudio = () => {
           const samples = noise.getChannelData(0);
           for (let i = 0; i < samples.length; i++)
             samples[i] = Math.random() * 2 - 1;
+          const flight = context.createBufferSource();
+          flight.buffer = noise;
+          flight.loop = true;
+          flightFilter = context.createBiquadFilter();
+          flightFilter.type = 'lowpass';
+          flightFilter.frequency.value = 180;
+          flightGain = context.createGain();
+          flightGain.gain.value = 0;
+          flight.connect(flightFilter).connect(flightGain).connect(effects);
+          flight.start();
           const limiter = context.createDynamicsCompressor();
           effects.connect(limiter);
           music.connect(limiter);
@@ -181,6 +212,7 @@ export const createMissionAudio = () => {
       settings = value;
       apply();
     },
+    meteorFlight,
     play(cue: Cue) {
       if (context?.state !== 'running' || !effects || settings.muted) return;
       const pickup = cue === 'collect';
@@ -211,7 +243,7 @@ export const createMissionAudio = () => {
         : [73.42, 65.41, 58.27, 69.3];
       const root = roots[bar % roots.length] ?? 110;
       bar += 1;
-      const beat = calm ? 2.5 : next === 'WARNING' ? 1.3 : 1.85;
+      const beat = (calm ? 2.5 : next === 'WARNING' ? 1.3 : 1.85) / pace;
       nextBeat = context.currentTime + beat;
       voice(music, ['sine', root / 2, root / 2, beat + 0.3, 0.14]);
       for (const [index, ratio] of [
@@ -231,7 +263,10 @@ export const createMissionAudio = () => {
       }
       if (!calm) voice(music, ['sine', 89, 32, 0.44, 0.19, beat / 2]);
     },
-    pause: stopMusic,
+    pause() {
+      meteorFlight(0);
+      stopMusic();
+    },
     dispose() {
       stopMusic();
       if (context) void context.close().catch(() => {});

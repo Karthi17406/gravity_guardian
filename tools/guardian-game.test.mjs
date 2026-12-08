@@ -5,6 +5,7 @@ import {
   Group,
   InstancedMesh,
   Matrix4,
+  Mesh,
   PerspectiveCamera,
   Ray,
   Scene,
@@ -15,6 +16,7 @@ import {
   positionGuardianVisual,
 } from '../src/client/guardianVisual.ts';
 import { createGuardianMotion } from '../src/client/guardianMotion.ts';
+import { rankScores } from '../src/client/leaderboard.ts';
 import { createCityCamera } from '../src/client/cityCamera.ts';
 import {
   ASTEROID_SIZE_WARNING,
@@ -166,7 +168,7 @@ test('pollution cleanup and nearby salvage repair still work after an impact', (
   );
   tick(25);
   assert.equal(defense.progress().protection, 75);
-  assert.equal(defense.progress().disaster, 'Impact contamination');
+  assert.equal(defense.progress().disaster, 'Spill cleanup');
   guardian.set(0, 60, 5);
   tick(0.1);
   assert.equal(
@@ -421,10 +423,53 @@ test('a real building hit starts expanding smoke and an impact wave', () => {
       1e-7
   );
   const initialExtent = wave.scale.x;
+  const fire = scene.getObjectByName('Meteor impact fire');
+  assert.ok(fire?.visible);
+  const contactHeight = fire.position.y;
   advance();
   assert.ok(wave.scale.x > initialExtent);
   for (let i = 0; i < 48; i++) advance();
   assert.equal(wave.visible, false);
+  assert.ok(fire.visible && fire.position.y < contactHeight);
+  for (let i = 0; i < 155; i++) advance();
+  assert.equal(fire.visible, false);
+});
+
+test('the plasma plume keeps its flight history as gravity bends the meteor into a capture', () => {
+  const scene = new Scene();
+  const defense = createCityDefense(scene, [site()], undefined, 0);
+  const guardian = new Vector3(200, 0, 200);
+  let time = 0;
+  const tick = (count, gravity = false) => {
+    for (let i = 0; i < count; i++) {
+      time += frame;
+      defense.update(frame, time, guardian, 1, gravity, true, () => {});
+    }
+  };
+  tick(180);
+  const asteroid = scene.getObjectByName('Asteroid');
+  const plume = scene.getObjectByName('Asteroid plasma trail');
+  const distortion = scene.getObjectByName('Meteor capture distortion');
+  assert.ok(asteroid?.visible && plume instanceof Mesh && plume.visible);
+  const straightPath = asteroid.position.clone();
+  guardian.copy(straightPath).add(new Vector3(7, -3, 3));
+  tick(17, true);
+  const positions = plume.geometry.getAttribute('position');
+  const history = new Vector3().fromBufferAttribute(positions, 14);
+  assert.ok(new Vector3().fromBufferAttribute(positions, 0).distanceTo(asteroid.position) < 1e-4);
+  assert.ok(history.distanceTo(straightPath) < 2);
+  for (let i = 0; i < 100 && !distortion?.visible; i++) tick(1, true);
+  assert.ok(distortion?.visible);
+  guardian.x += 0.75;
+  tick(1, true);
+  assert.deepEqual(distortion.position.toArray(), guardian.toArray());
+  tick(55, true);
+  assert.equal(defense.progress().intercepted, 1);
+  assert.equal(asteroid.visible, false);
+  assert.ok(plume.visible);
+  tick(50);
+  assert.equal(plume.visible, false);
+  assert.equal(distortion.visible, false);
 });
 
 test('Up attaches to a solid exterior, climbs, crests and walks off a roof', () => {
@@ -901,4 +946,119 @@ test('diagonal input keeps climbing until the guardian has crossed the roof lip'
   }
   assert.equal(motion.mode, 'Roof');
   assert.ok(position.x > roof.min.x);
+});
+
+test('wall hint probes find a valid key and a clear ground destination near a corner', () => {
+  const position = new Vector3(-4.7, 0.15, 3.9);
+  const motion = createGuardianMotion(position, () => true, [], [roof]);
+  const right = new Vector3(1, 0, 0);
+  const target = new Vector3();
+  motion.update(frame, new Vector3());
+  assert.equal(motion.mode, 'Wall');
+  assert.ok(motion.blockedByWall(right, 0));
+  assert.ok(!motion.probeHintStep(target, right, 0, 1, right));
+  assert.ok(motion.probeHintStep(target, right.clone().negate(), 0, -1, right));
+  assert.ok(target.x < position.x);
+  assert.ok(motion.findHintGround(target, right));
+  assert.ok(!roof.containsPoint(target));
+  assert.ok(!motion.blockedByWall(new Vector3(), 0));
+});
+
+test('surface clicks route safely to the selected rooftop and facade', () => {
+  const position = new Vector3(-10, 0.15, 0);
+  const motion = createGuardianMotion(position, () => true, [], [roof]);
+  const roofRay = new Ray(new Vector3(0, 35, 0), new Vector3(0, -1, 0));
+  assert.ok(motion.goToSurface(roofRay, 100));
+  for (let i = 0; i < 360 && motion.mode !== 'Roof'; i++) {
+    motion.update(frame, new Vector3());
+    assert.ok(!roof.containsPoint(position));
+  }
+  assert.equal(motion.mode, 'Roof');
+  assert.equal(motion.surface, roof);
+  assert.ok(position.y > roof.max.y);
+  const wallRay = new Ray(new Vector3(-30, 6, 0), new Vector3(1, 0, 0));
+  assert.ok(motion.goToSurface(wallRay, 100));
+  for (let i = 0; i < 360 && motion.mode !== 'Wall'; i++) {
+    motion.update(frame, new Vector3());
+    assert.ok(!roof.containsPoint(position));
+  }
+  assert.deepEqual(motion.normal.toArray(), [-1, 0, 0]);
+  assert.ok(Math.abs(position.y - 6) < 1e-6);
+});
+
+test('live approach grace increases forecast time and boost scoring uses the actual reward', () => {
+  const guardian = new Vector3(300, 0, 300);
+  const regular = createCityDefense(new Scene(), [site()], undefined, 0);
+  const extended = createCityDefense(
+    new Scene(),
+    [site()],
+    undefined,
+    0,
+    undefined,
+    undefined,
+    undefined,
+    6
+  );
+  for (const game of [regular, extended]) {
+    game.update(frame, frame, guardian, 0.52, false, false, () => {});
+    game.setBoosts(1.35, 2);
+    assert.equal(game.collect(guardian), 100);
+    game.setBoosts(1, 1);
+    assert.equal(game.collect(guardian), 50);
+    assert.equal(game.progress().score, 150);
+  }
+  const [earlier] = regular.predictedImpacts(guardian, 0.52, false, frame);
+  const [later] = extended.predictedImpacts(guardian, 0.52, false, frame);
+  assert.ok(later.seconds > earlier.seconds + 5);
+});
+
+test('local leaderboard ranks scores and deduplicates a repeated result', () => {
+  const alpha = { id: 'one', name: 'Nova', score: 90, duration: 75 };
+  const bravo = { id: 'two', name: 'Lyra', score: 180, duration: 86 };
+  assert.deepEqual(rankScores([alpha, bravo, alpha]), [bravo, alpha]);
+});
+
+test('surface click selects rooftop equipment over the parent building hull', () => {
+  const cap = new Box3(new Vector3(-3, 14, -3), new Vector3(3, 17, 3));
+  const position = new Vector3(-10, 0.15, 0);
+  const motion = createGuardianMotion(position, () => true, [], [roof, cap]);
+  const surfaces = new Map([[roof, [roof, cap]]]);
+  assert.ok(
+    motion.goToSurface(
+      new Ray(new Vector3(0, 35, 0), new Vector3(0, -1, 0)),
+      100,
+      surfaces
+    )
+  );
+  for (let i = 0; i < 360 && motion.mode !== 'Roof'; i++) {
+    motion.update(frame, new Vector3());
+    assert.ok(!roof.containsPoint(position) && !cap.containsPoint(position));
+  }
+  assert.equal(motion.surface, cap);
+  assert.ok(position.y > 17);
+});
+
+test('rooftop routes find a collision-safe takeoff below an overhang', () => {
+  const overhang = new Box3(new Vector3(-6, 5, -3), new Vector3(-3, 6, 3));
+  const target = new Box3(new Vector3(3, 0, -4), new Vector3(9, 12, 4));
+  const position = new Vector3(-4, 0.15, 0);
+  const motion = createGuardianMotion(
+    position,
+    () => true,
+    [],
+    [overhang, target]
+  );
+  assert.ok(
+    motion.goToSurface(
+      new Ray(new Vector3(6, 25, 0), new Vector3(0, -1, 0)),
+      100
+    )
+  );
+  for (let i = 0; i < 500 && motion.mode !== 'Roof'; i++) {
+    motion.update(frame, new Vector3());
+    assert.ok(
+      !overhang.containsPoint(position) && !target.containsPoint(position)
+    );
+  }
+  assert.equal(motion.surface, target);
 });

@@ -1,4 +1,5 @@
 import type { Box3 } from 'three';
+import { PLAYER_RING_COLOR, PLAYER_RING_OUTLINE } from './guardianVisual';
 
 type MapPoint = { x: number; z: number };
 
@@ -27,7 +28,12 @@ export const createPredictionMap = (
   ];
   const city = harbor.clone().union(district);
 
-  return (player: MapPoint, impacts: readonly MapPoint[]) => {
+  return (
+    player: MapPoint,
+    impacts: readonly MapPoint[],
+    heading: MapPoint,
+    debris?: readonly MapPoint[]
+  ) => {
     let left = Math.min(city.min.x, player.x);
     let right = Math.max(city.max.x, player.x);
     let top = Math.min(city.min.z, player.z);
@@ -55,15 +61,36 @@ export const createPredictionMap = (
     }
     context.resetTransform();
 
+    if (debris) {
+      context.fillStyle = '#89ebc5';
+      context.beginPath();
+      for (const point of debris) {
+        const x = point.x * scale + offsetX;
+        const y = point.z * scale + offsetZ;
+        context.moveTo(x + 3.5, y);
+        context.arc(x, y, 3.5, 0, Math.PI * 2);
+      }
+      context.fill();
+    }
+
     const x = player.x * scale + offsetX;
     const y = player.z * scale + offsetZ;
+    context.save();
+    context.translate(x, y);
+    context.rotate(Math.atan2(heading.x, -heading.z));
     context.beginPath();
-    context.arc(x, y, 7, 0, 2 * Math.PI);
-    context.fillStyle = '#1b1031';
-    context.fill();
-    context.strokeStyle = '#e4caff';
-    context.lineWidth = 3;
+    context.moveTo(0, -11);
+    context.lineTo(8, 8);
+    context.lineTo(0, 4);
+    context.lineTo(-8, 8);
+    context.closePath();
+    context.strokeStyle = PLAYER_RING_OUTLINE;
+    context.lineWidth = 4;
+    context.lineJoin = 'round';
     context.stroke();
+    context.fillStyle = PLAYER_RING_COLOR;
+    context.fill();
+    context.restore();
 
     for (const impact of impacts) {
       const x = impact.x * scale + offsetX;

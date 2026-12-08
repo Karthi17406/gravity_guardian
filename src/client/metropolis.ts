@@ -1,4 +1,5 @@
 import { addSurfaceDetail } from './surfaceDetail';
+import { addCivicSchoolFacade } from './harborArchitecture';
 import { createCoastalTrees } from './coastalTrees';
 import * as THREE from 'three';
 
@@ -9,6 +10,11 @@ export type DefenseSite = {
   height: number;
   spillZ: number;
   root: THREE.Group;
+  structure?: {
+    width: number;
+    depth: number;
+    upper?: { width: number; depth: number; base: number };
+  };
 };
 
 export const createMetropolis = (
@@ -66,6 +72,12 @@ export const createMetropolis = (
   ];
   const solid: Part[] = [];
   const buildingShells: Part[] = [];
+  const brickShells: Part[] = [];
+  const roofDecks: Part[] = [];
+  const roofFinish = addSurfaceDetail(
+    new THREE.MeshStandardMaterial({ color: 0x888985, roughness: 0.92 }),
+    'roof'
+  );
   const streets: Part[] = [];
   const lights: Part[] = [];
   const obstacles: THREE.Box3[] = [];
@@ -109,6 +121,7 @@ export const createMetropolis = (
     end: number;
     lane: number;
     north: boolean;
+    direction: number;
     speed: number;
     phase: number;
   }[] = [];
@@ -307,26 +320,48 @@ export const createMetropolis = (
         const site = row === 0 && column >= 1 && column <= 6 && offset === -7;
         if (site) {
           const root = new THREE.Group();
+          const name = siteNames[column - 1]!;
+          root.name = name;
           root.position.set(bx, 0, z);
           metro.add(root);
           movingHulls.push({ box: shell, root });
 
-          mesh(
-            root,
-            new THREE.MeshStandardMaterial({ color, roughness: 0.54 }),
-            0,
-            h / 2,
-            0,
-            w,
-            h,
-            d
-          ).castShadow = true;
-          mesh(root, simple, 0, h + 0.25, 0, w + 0.5, 0.5, d + 0.5);
-          for (let y = 3; y < h - 0.5; y += 3)
-            mesh(root, glass, 0, y, 0, w + 0.08, 1.2, d + 0.08);
-          const name = siteNames[column - 1]!;
+          if (name === 'Civic School') {
+            addCivicSchoolFacade(root, { width: w, depth: d, height: h }, cube);
+            surfaceParts.set(shell, [
+              boundsForPart(bx, h / 2, z, w, h, d),
+              boundsForPart(bx, h + 0.25, z, w + 0.5, 0.5, d + 0.5),
+            ]);
+          } else {
+            const wall = new THREE.Mesh(
+              new THREE.BoxGeometry(w, h, d),
+              addSurfaceDetail(
+                new THREE.MeshStandardMaterial({ color, roughness: 0.76 }),
+                tower ? 'facade' : 'brick'
+              )
+            );
+            wall.position.y = h / 2;
+            wall.castShadow = wall.receiveShadow = true;
+            const cap = new THREE.Mesh(
+              new THREE.BoxGeometry(w + 0.5, 0.5, d + 0.5),
+              roofFinish
+            );
+            cap.position.y = h + 0.25;
+            cap.receiveShadow = true;
+            root.add(wall, cap);
+            for (let y = 3; y < h - 0.5; y += 3)
+              mesh(root, glass, 0, y, 0, w + 0.08, 1.2, d + 0.08);
+          }
           billboard(root, name, 0, 2.65, d / 2 + 0.15, w);
-          sites.push({ root, x: bx, z, height: h, name, spillZ: rows[0]! });
+          sites.push({
+            root,
+            x: bx,
+            z,
+            height: h,
+            name,
+            spillZ: rows[0]!,
+            structure: { width: w, depth: d },
+          });
           continue;
         }
 
@@ -334,7 +369,8 @@ export const createMetropolis = (
           [bx, h / 2, z, w, h, d, color],
           [bx, h + 0.26, z, w + 0.55, 0.52, d + 0.55, 0xa3b1b7],
         ];
-        buildingShells.push(...masonry);
+        (tower ? buildingShells : brickShells).push(masonry[0]!);
+        roofDecks.push(masonry[1]!);
         const firstTrim = solid.length;
         const firstLight = lights.length;
         if (tower && row < 3 && (row + column) % 3 === 1) {
@@ -567,6 +603,15 @@ export const createMetropolis = (
     ),
     true
   ).castShadow = true;
+  batch(
+    brickShells,
+    addSurfaceDetail(
+      new THREE.MeshStandardMaterial({ roughness: 0.86 }),
+      'brick'
+    ),
+    true
+  ).castShadow = true;
+  batch(roofDecks, roofFinish, true).castShadow = true;
   for (const parts of facadeTiles.values()) {
     if (!parts.length) continue;
     const instances = batch(parts, glass, false);
@@ -588,6 +633,7 @@ export const createMetropolis = (
   );
   for (let index = 0; index < 26; index += 1) {
     const root = new THREE.Group();
+    root.name = 'Metropolis traffic';
     const elevated = index < 4;
     const north = !elevated && index % 3 === 0;
     metro.add(root);
@@ -602,18 +648,22 @@ export const createMetropolis = (
       3.1
     );
     mesh(root, windscreen, 0, 0.84, 0.1, 1.26, 0.4, 1.45);
-    root.rotation.y = north ? 0 : Math.PI / 2;
+    const direction = index % 2 ? -1 : 1;
+    root.rotation.y = Math.atan2(north ? 0 : direction, north ? direction : 0);
+    for (const side of [-1, 1])
+      mesh(root, lamps, side * 0.48, 0.46, 1.56, 0.23, 0.12, 0.06);
     root.position.y = elevated ? 5.55 : 0;
     traffic.push({
       root,
       north,
+      direction,
       start: north ? -278 : -164,
       end: north ? -80 : 171,
       lane: elevated
-        ? -125.5
+        ? -125.5 + 1.5 * direction
         : north
-          ? columns[index % columns.length]! + 2
-          : rows[index % rows.length]! + 2,
+          ? columns[index % columns.length]! - 2 * direction
+          : rows[index % rows.length]! + 2 * direction,
       speed: 7 + random() * 7,
       phase: random(),
     });
@@ -643,7 +693,8 @@ export const createMetropolis = (
       time: number,
       night: number,
       detail: boolean,
-      cameraPosition: THREE.Vector3
+      cameraPosition: THREE.Vector3,
+      hole?: THREE.Vector3
     ) {
       const facadeDistance = detail ? 270 : 150;
       for (const facade of facadeGroups) {
@@ -667,12 +718,15 @@ export const createMetropolis = (
           phase < 8 ? 0x62ef9d : phase < 10 ? 0xffc455 : 0xff5663
         );
       });
-      traffic.forEach(({ root, start, end, lane, north, speed, phase }) => {
-        const position =
-          start + ((time * speed + phase * (end - start)) % (end - start));
-        root.position.x = north ? lane : position;
-        root.position.z = north ? position : lane;
-      });
+      traffic.forEach(
+        ({ root, start, end, lane, north, speed, phase, direction }) => {
+          const distance =
+            (time * speed + phase * (end - start)) % (end - start);
+          const position = direction > 0 ? start + distance : end - distance;
+          root.position.x = north ? lane : position;
+          root.position.z = north ? position : lane;
+        }
+      );
       pedestrians.forEach((person, index) => {
         person.visible = detail;
         if (!detail) return;
@@ -687,7 +741,7 @@ export const createMetropolis = (
         person.children[2]!.rotation.x = gait;
         person.children[3]!.rotation.x = -gait;
       });
-      swayTrees(time);
+      swayTrees(time, hole);
     },
   };
 };

@@ -4,6 +4,9 @@ const MODEL_RADIUS = 0.9;
 const SURFACE_CLEARANCE = 0.008;
 const RIM_RADIUS = 0.91;
 const RIM_TUBE = 0.073;
+const RIM_OUTLINE_WIDTH = 0.016;
+export const PLAYER_RING_COLOR = '#d6a9ff';
+export const PLAYER_RING_OUTLINE = '#1b1031';
 const AXES = ['x', 'y', 'z'] satisfies (keyof THREE.Vector3)[];
 
 export const positionGuardianVisual = (
@@ -17,7 +20,8 @@ export const positionGuardianVisual = (
 ) => {
   const axis = normal.x ? 'x' : normal.z ? 'z' : 'y';
   const sign = normal[axis];
-  const ringRadius = ((RIM_RADIUS + RIM_TUBE) * radius) / MODEL_RADIUS;
+  const ringRadius =
+    ((RIM_RADIUS + RIM_TUBE + RIM_OUTLINE_WIDTH) * radius) / MODEL_RADIUS;
   support.clampPoint(center, target);
 
   // Keep the ring clear of any trim inside its footprint, including roof caps.
@@ -83,11 +87,22 @@ export const createGuardianVisual = (hole: THREE.Group) => {
 
   const rim = new THREE.Mesh(
     new THREE.TorusGeometry(RIM_RADIUS, RIM_TUBE, 8, 64),
-    new THREE.MeshBasicMaterial({ color: 0xba7aff, toneMapped: false })
+    new THREE.MeshBasicMaterial({ color: PLAYER_RING_COLOR, toneMapped: false })
   );
   rim.rotation.x = Math.PI / 2;
   rim.position.y = 0.12;
   hole.add(rim);
+
+  const rimOutline = new THREE.Mesh(
+    new THREE.TorusGeometry(RIM_RADIUS, RIM_TUBE + RIM_OUTLINE_WIDTH, 8, 64),
+    new THREE.MeshBasicMaterial({
+      color: PLAYER_RING_OUTLINE,
+      toneMapped: false,
+    })
+  );
+  rimOutline.rotation.copy(rim.rotation);
+  rimOutline.position.y = rim.position.y - 0.022;
+  hole.add(rimOutline);
 
   // Show the guardian's outline through foreground geometry while leaving the scenery opaque.
   const locator = new THREE.Mesh(
@@ -215,11 +230,9 @@ export const createGuardianVisual = (hole: THREE.Group) => {
         contactEase
       );
       uniforms.power.value = Math.min(1.65, intensity * 0.85 + radius * 0.26);
-      rim.material.color.setHSL(
-        0.73 + 0.035 * Math.cos(time * 2.1),
-        0.93,
-        Math.min(0.83, 0.63 + radius * 0.052 + surge * 0.13)
-      );
+      rim.material.color
+        .set(PLAYER_RING_COLOR)
+        .offsetHSL(0, 0, 0.025 * Math.cos(time * 2.1) + surge * 0.075);
       embers.count = detailed ? 28 : 13;
       for (let index = 0; index < embers.count; index++) {
         const angle = index * 2.4 + time * (1.4 + (index % 5) * 0.16);

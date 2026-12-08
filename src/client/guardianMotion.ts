@@ -25,6 +25,10 @@ export const createGuardianMotion = (
   const step = new THREE.Vector3();
   const destination = new THREE.Vector3();
   let route: THREE.Vector3[] = [];
+  let destinationSurface: THREE.Box3 | undefined;
+  const destinationNormal = new THREE.Vector3();
+  const surfaceNormal = new THREE.Vector3();
+  const surfaceHit = new THREE.Vector3();
   let mode: MovementMode = 'Ground';
   let speed = 0;
   let support: THREE.Box3 | undefined;
@@ -54,8 +58,7 @@ export const createGuardianMotion = (
   const refreshBounds = (radius: number) => {
     gap = radius * GUARDIAN_BODY_RADIUS_SCALE;
     for (const [index, world] of buildingHulls.entries()) {
-      const box = boxes[index];
-      if (!box) continue;
+      const box = boxes[index] ?? (boxes[index] = new THREE.Box3());
       box.copy(world).expandByScalar(gap);
     }
   };
@@ -271,6 +274,9 @@ export const createGuardianMotion = (
   const canWalk = (from: THREE.Vector3, to: THREE.Vector3) =>
     !firstHit(from, to) && isGroundRoute(from, to);
 
+  const hintProbe = new THREE.Vector3();
+  const hintGround = new THREE.Vector3();
+
   // Include nearby exterior corners only when a click needs a detour.
   const findGroundRoute = () => {
     const corridor = new THREE.Box3()
@@ -346,16 +352,50 @@ export const createGuardianMotion = (
       route = [destination];
       return;
     }
-    const height = Math.max(position.y, ...boxes.map((box) => box.max.y + 1));
+    const minX = Math.min(position.x, destination.x);
+    const maxX = Math.max(position.x, destination.x);
+    const minZ = Math.min(position.z, destination.z);
+    const maxZ = Math.max(position.z, destination.z);
+    let height = Math.max(position.y, destination.y);
+    for (const box of boxes) {
+      if (
+        box.max.x < minX ||
+        box.min.x > maxX ||
+        box.max.z < minZ ||
+        box.min.z > maxZ
+      )
+        continue;
+      height = Math.max(height, box.max.y + 1);
+    }
     const rise = position.clone().setY(height);
     const approach = destination.clone().setY(height);
-    const points = [position, rise, approach, destination];
-    if (
-      points.every(
-        (point, i) => i === 0 || !firstHit(points[i - 1] ?? position, point)
-      )
-    ) {
+    const obstruction = firstHit(position, rise);
+    if (firstHit(approach, destination)) return;
+    if (!obstruction && !firstHit(rise, approach)) {
       route = [rise, approach, destination];
+      return;
+    }
+    if (!obstruction) return;
+    // Move out from under an overhang before beginning the climb.
+    const box = obstruction.box;
+    const exits = [
+      position.clone().setX(box.min.x - padding),
+      position.clone().setX(box.max.x + padding),
+      position.clone().setZ(box.min.z - padding),
+      position.clone().setZ(box.max.z + padding),
+    ].sort(
+      (a, b) => a.distanceToSquared(position) - b.distanceToSquared(position)
+    );
+    for (const exit of exits) {
+      const climb = exit.clone().setY(height);
+      if (
+        firstHit(position, exit) ||
+        firstHit(exit, climb) ||
+        firstHit(climb, approach)
+      )
+        continue;
+      route = [exit, climb, approach, destination];
+      return;
     }
   };
 
@@ -368,7 +408,13 @@ export const createGuardianMotion = (
 
   const reconcileBounds = (radius: number) => {
     refreshBounds(radius);
-    // Repair animations can expand colliders between movement frames.
+    if (support?.isEmpty()) {
+      resetSurface(position.y <= HOVER_HEIGHT ? 'Ground' : 'Flight');
+      falling = mode === 'Flight';
+      fallSpeed = 0;
+      route = [];
+    }
+    // Structural damage and repairs can change colliders between movement frames.
     // Find the closest exterior plane that clears every solid.
     if (boxes.some((box) => box.containsPoint(position))) {
       let distance = Infinity;
@@ -423,14 +469,39 @@ export const createGuardianMotion = (
       const distance = direction.length();
       step
         .copy(direction)
-        .setLength(Math.min(distance, move(delta, Math.min(52, distance * 9))));
-      if (!moveSafely(step, false, false)) route = [];
-      else if (
+        .setLength(
+          Math.min(
+            distance,
+            move(
+              delta,
+              waypoint === destination ? Math.min(52, distance * 9) : 52
+            )
+          )
+        );
+      if (!moveSafely(step, false, false)) {
+        route = [];
+        if (destinationSurface) {
+          destinationSurface = undefined;
+          falling = true;
+          fallSpeed = 0;
+        }
+      } else if (
         position.distanceToSquared(waypoint) < 1e-12 &&
         !firstHit(position, waypoint)
       ) {
         position.copy(waypoint);
-        if (waypoint === destination) resetSurface('Ground');
+        if (waypoint === destination) {
+          resetSurface(
+            destinationSurface
+              ? destinationNormal.y
+                ? 'Roof'
+                : 'Wall'
+              : 'Ground'
+          );
+          support = destinationSurface;
+          if (support) normal.copy(destinationNormal);
+          destinationSurface = undefined;
+        }
         route.shift();
       }
       return;
@@ -758,6 +829,78 @@ export const createGuardianMotion = (
     get surface() {
       return support ? buildingHulls[boxes.indexOf(support)] : undefined;
     },
+    pickHintWall(ray: THREE.Ray, target: THREE.Vector3) {
+      ray.at(600, hintProbe);
+      const contact = firstHit(ray.origin, hintProbe);
+      if (!contact || contact.box.distanceToPoint(position) > 0.8)
+        return undefined;
+      return contact.box.getCenter(target);
+    },
+    blockedByWall(intent: THREE.Vector3, climb: number) {
+      if (!intent.lengthSq()) return false;
+      hintProbe.copy(intent).setLength(0.8).add(position);
+      if (firstHit(position, hintProbe) && !hitNormal.y) return true;
+      if (mode !== 'Wall' || !climb) return false;
+      hintProbe.copy(position).setY(position.y + climb * 0.8);
+      return !!firstHit(position, hintProbe);
+    },
+    probeHintStep(
+      target: THREE.Vector3,
+      heading: THREE.Vector3,
+      climb: number,
+      sideways: number,
+      cameraRight: THREE.Vector3
+    ) {
+      target.copy(position).addScaledVector(heading, 3);
+      if (mode === 'Wall' && support) {
+        const cross = normal.x ? 'z' : 'x';
+        const projected = cameraRight[cross] * sideways;
+        const tangent =
+          Math.abs(projected) > 0.001
+            ? Math.sign(projected)
+            : sideways * cornerTangent;
+        if (climb || tangent || heading.dot(normal) <= 0) {
+          target.copy(position);
+          target.y = THREE.MathUtils.clamp(
+            position.y + climb * 3,
+            Math.max(HOVER_HEIGHT, support.min.y - padding),
+            support.max.y + padding
+          );
+          target[cross] = THREE.MathUtils.clamp(
+            position[cross] + tangent * 3,
+            support.min[cross] - padding,
+            support.max[cross] + padding
+          );
+        }
+      }
+      return (
+        target.distanceToSquared(position) >= 0.25 &&
+        !firstHit(position, target) &&
+        (target.y > HOVER_HEIGHT + 0.01 || canWalk(position, target))
+      );
+    },
+    findHintGround(target: THREE.Vector3, intent: THREE.Vector3) {
+      hintGround.copy(position).setY(HOVER_HEIGHT);
+      if (mode !== 'Ground' && mode !== 'Wall') return false;
+      if (
+        !supportsGround(hintGround.x, hintGround.z) ||
+        firstHit(position, hintGround)
+      )
+        return false;
+      // Try the open side first, then sweep along either side of the corner.
+      const angle = Math.atan2(-intent.z, -intent.x);
+      for (const turn of [0, 1, -1, 2, -2, 3, -3, 4]) {
+        const heading = angle + (turn * Math.PI) / 4;
+        target.set(
+          hintGround.x + 5 * Math.cos(heading),
+          HOVER_HEIGHT,
+          hintGround.z + 5 * Math.sin(heading)
+        );
+        if (supportsGround(target.x, target.z) && canWalk(hintGround, target))
+          return true;
+      }
+      return false;
+    },
     pick(pointer: THREE.Ray, target: THREE.Vector3) {
       if (pointer.direction.y >= 0 || !pointer.intersectPlane(ground, target))
         return undefined;
@@ -768,6 +911,7 @@ export const createGuardianMotion = (
     stop() {
       pendingGroundClick = false;
       route = [];
+      destinationSurface = undefined;
       speed = 0;
       velocity.set(0, 0, 0);
     },
@@ -776,6 +920,7 @@ export const createGuardianMotion = (
       destination.set(target.x, HOVER_HEIGHT, target.z);
       if (boxes.some((box) => box.containsPoint(destination))) return;
       route = [];
+      destinationSurface = undefined;
       if (mode === 'Wall') pendingGroundClick = true;
       else if (mode === 'Ground') planGroundClick();
       else {
@@ -785,6 +930,58 @@ export const createGuardianMotion = (
           resetSurface('Flight');
         }
       }
+    },
+    goToSurface(
+      ray: THREE.Ray,
+      maximumDistance: number,
+      surfaces?: ReadonlyMap<THREE.Box3, readonly THREE.Box3[]>
+    ) {
+      let nearest = maximumDistance;
+      let supportDistance = Infinity;
+      let index = -1;
+      let selected: THREE.Box3 | undefined;
+      for (const [i, hull] of buildingHulls.entries()) {
+        if (!ray.intersectBox(hull, surfaceHit)) continue;
+        for (const part of surfaces?.get(hull) ?? [hull]) {
+          if (!ray.intersectBox(part, surfaceHit)) continue;
+          const distance = surfaceHit.distanceTo(ray.origin);
+          const hullDistance = hull.distanceToPoint(surfaceHit);
+          if (
+            distance > nearest + 1e-6 ||
+            (Math.abs(distance - nearest) <= 1e-6 &&
+              hullDistance >= supportDistance)
+          )
+            continue;
+          nearest = distance;
+          supportDistance = hullDistance;
+          index = i;
+          selected = part;
+          hintProbe.copy(surfaceHit);
+        }
+      }
+      const shell = boxes[index];
+      if (!selected || !shell) return false;
+      faceNormal(selected, hintProbe, surfaceNormal);
+      if (surfaceNormal.y < 0) return true;
+      // Put the destination on the collision-safe side of the selected face.
+      const axis = surfaceNormal.x ? 'x' : surfaceNormal.z ? 'z' : 'y';
+
+      hintProbe[axis] =
+        surfaceNormal[axis] > 0
+          ? shell.max[axis] + padding
+          : shell.min[axis] - padding;
+      if (boxes.some((box) => box.containsPoint(hintProbe))) return true;
+      destination.copy(hintProbe);
+      destinationNormal.copy(surfaceNormal);
+      pendingGroundClick = false;
+      route = [];
+      planAirClick();
+      if (route.length) {
+        destinationSurface = shell;
+        resetSurface('Flight');
+        falling = false;
+      }
+      return true;
     },
     update(
       delta: number,
@@ -799,6 +996,7 @@ export const createGuardianMotion = (
       if (input.lengthSq()) {
         pendingGroundClick = false;
         route = [];
+        destinationSurface = undefined;
       }
       const steps = Math.max(1, Math.ceil(delta / MAX_MOVEMENT_STEP));
       for (let i = 0; i < steps; i++) {
