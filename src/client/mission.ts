@@ -1,19 +1,19 @@
 import type { DefenseProgress } from './cityDefense';
+import type { ExtraMode } from './gameModes';
 
-export const CLEANUP_SECONDS = 60;
-export const WARNING_SECONDS = 5;
+import { CLEANUP_SECONDS, WARNING_SECONDS } from '../shared/standardGame.ts';
+export { CLEANUP_SECONDS, WARNING_SECONDS };
 export const START_RADIUS = 0.52;
 const LARGE_LEVEL_MAX = 2.7;
-const levels = ['Tiny', 'Small', 'Medium', 'Large'];
 const thresholds = [START_RADIUS, 0.8, 1.12, 1.48, LARGE_LEVEL_MAX];
 
 export type MissionPhase =
   'CLEANING' | 'WARNING' | 'RESCUE' | 'VICTORY' | 'GAME_OVER';
 
-export const createMission = () => {
+export const createMission = (rules?: ExtraMode) => {
   let elapsed = 0;
-  let phase: MissionPhase = 'CLEANING';
-  let radius = START_RADIUS;
+  let phase: MissionPhase = rules?.meteors ? 'RESCUE' : 'CLEANING';
+  let radius = rules?.radius ?? START_RADIUS;
   let targetRadius = radius;
   let items = 0;
 
@@ -39,15 +39,21 @@ export const createMission = () => {
     },
     advance(seconds: number, animationDelta = seconds) {
       if (phase === 'VICTORY' || phase === 'GAME_OVER') return;
-      if (phase !== 'RESCUE') elapsed += seconds;
-      if (elapsed >= CLEANUP_SECONDS + WARNING_SECONDS) phase = 'RESCUE';
-      else if (elapsed >= CLEANUP_SECONDS) phase = 'WARNING';
+      if (!rules) {
+        if (phase !== 'RESCUE') elapsed += seconds;
+        if (elapsed >= CLEANUP_SECONDS + WARNING_SECONDS) phase = 'RESCUE';
+        else if (elapsed >= CLEANUP_SECONDS) phase = 'WARNING';
+      }
       if (phase === 'CLEANING' || phase === 'RESCUE')
         radius +=
           (targetRadius - radius) * (1 - Math.exp(-12 * animationDelta));
     },
     collect(growth: number) {
-      if (phase !== 'CLEANING') return false;
+      if (
+        phase !== 'CLEANING' &&
+        !(phase === 'RESCUE' && rules?.debris === 'events')
+      )
+        return false;
       items += 1;
       targetRadius += growth / (1 + Math.max(0, targetRadius - 1) * 1.8);
       return true;
@@ -57,7 +63,7 @@ export const createMission = () => {
       targetRadius += growth / (1 + Math.max(0, targetRadius - 1.5) * 1.05);
     },
     finish(outcome: DefenseProgress['outcome']) {
-      if (phase !== 'RESCUE' || outcome === 'active') return;
+      if (outcome === 'active' || (!rules && phase !== 'RESCUE')) return;
       phase = outcome === 'victory' ? 'VICTORY' : 'GAME_OVER';
     },
     progress() {
@@ -70,7 +76,6 @@ export const createMission = () => {
         phase,
         itemsEaten: items,
         level,
-        levelName: levels[level - 1] ?? 'Tiny',
         growthPercent: Math.min(
           100,
           Math.round((100 * (radius - low)) / (high - low))

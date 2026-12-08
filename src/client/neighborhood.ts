@@ -1,38 +1,76 @@
+import { standardDebris, STANDARD_START } from '../shared/standardGame';
+import type { ScoreEvent } from '../shared/player';
+import { splitStructureBounds } from './buildingDestruction';
 import { addSurfaceDetail } from './surfaceDetail';
 import * as THREE from 'three';
 import { createCoastalTrees } from './coastalTrees';
 import { addHarborIslands } from './harborIslands';
 import { createWaterfront } from './waterfront';
 import { createCityAtmosphere } from './cityAtmosphere';
+import { createCoastalLandscape } from './coastalLandscape';
 import { createCityCamera } from './cityCamera';
 import { addCityContactShadows } from './contactShadows';
-import { createGuardianVisual } from './guardianVisual';
+import { createGuardianVisual, positionGuardianVisual } from './guardianVisual';
 import { createGuardianMotion, type MovementMode } from './guardianMotion';
-import { createCityDefense, type DefenseMessage, type DefenseProgress } from './cityDefense';
+import {
+  createCityDefense,
+  type DefenseMessage,
+  type DefenseProgress,
+} from './cityDefense';
+import { createWallHint } from './wallHint';
+import { createCityEffects, type ImpactForecast } from './cityEffects';
 import { createPredictionMap } from './predictionMap';
 import { createMetropolis } from './metropolis';
 import { CLEANUP_SECONDS, createMission } from './mission';
 import { createMissionAudio, type AudioSettings } from './missionAudio';
+import {
+  cleanersRoute,
+  chaosTimeline,
+  cleanupPercent,
+  extraMode,
+  type GameMode,
+  type ChaosEvent,
+} from './gameModes';
 
 type Point = { x: number; z: number };
-type CollectibleKind = 'paper' | 'bottle' | 'can' | 'box' | 'metal' | 'bag' | 'carton' | 'toxic' | 'rubble' | 'smog';
+type CollectibleKind =
+  | 'paper'
+  | 'bottle'
+  | 'can'
+  | 'box'
+  | 'metal'
+  | 'bag'
+  | 'carton'
+  | 'toxic'
+  | 'rubble'
+  | 'smog';
 type Collectible = {
+  id: number | undefined;
+  pickup: { x: number; y: number; z: number } | undefined;
   root: THREE.Group;
   position: Point;
+  home: Point;
   radius: number;
   growth: number;
   absorbing: boolean;
   elapsed: number;
   startPosition: THREE.Vector3;
 };
-export type NeighborhoodProgress = DefenseProgress & ReturnType<ReturnType<typeof createMission>['progress']> & {
-  mode: MovementMode;
-  altitude: number;
+export type NeighborhoodProgress = DefenseProgress &
+  ReturnType<ReturnType<typeof createMission>['progress']> & {
+    mode: MovementMode;
+    altitude: number;
+    duration: number;
+    impactSeconds: number | null;
+    cleanup?: { percent: number; total: number };
+    buildings?: { name: string; health: number }[];
+    chaosEvent?: string | null;
+    boosts: { label: string; seconds: number }[];
+  };
 
-};
+const facadeParts = new WeakMap<THREE.Object3D, THREE.Object3D[]>();
 
 const ROAD_WIDTH = 8;
-const START: Point = { x: -18, z: 0 };
 
 const makeMaterial = (color: number, roughness = 0.85) =>
   new THREE.MeshStandardMaterial({ color, roughness });
@@ -45,7 +83,8 @@ const box = (
 ) => {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
   mesh.position.set(...position);
-  if (size[0] >= 3 && size[1] >= 2 && size[2] >= 3) mesh.name = 'Building collision hull';
+  if (size[0] >= 3 && size[1] >= 2 && size[2] >= 3)
+    mesh.name = 'Building collision hull';
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   parent.add(mesh);
@@ -97,10 +136,17 @@ const addBuilding = (
     hospital?: boolean;
   }
 ) => {
-  const wall = addSurfaceDetail(makeMaterial(color), 'facade');
+  const firstPart = group.children.length;
+  const wall = addSurfaceDetail(
+    makeMaterial(color),
+    hospital ? 'plaster' : 'brick'
+  );
   const glass = new THREE.MeshPhysicalMaterial({
-    color: 0x597483, roughness: 0.19, metalness: 0.18,
-    clearcoat: 0.7, clearcoatRoughness: 0.21,
+    color: 0x3e525c,
+    roughness: 0.23,
+    metalness: 0.18,
+    clearcoat: 0.7,
+    clearcoatRoughness: 0.21,
   });
   const sash = makeMaterial(0xe6d6bd);
   // Use one exterior hull so wall climbing and roof placement both clear the cap.
@@ -108,8 +154,18 @@ const addBuilding = (
   shell.name = 'Building collision hull';
   group.add(shell);
   box(shell, [x, height / 2, z], [width, height, depth], wall).name = '';
-  box(shell, [x, height + 0.18, z], [width + 0.5, 0.38, depth + 0.5], makeMaterial(0x453e3a));
-  box(group, [x, 0.4, z - depth / 2 - 0.08], [width + 0.12, 0.24, 0.22], makeMaterial(0x5d5147));
+  box(
+    shell,
+    [x, height + 0.18, z],
+    [width + 0.5, 0.38, depth + 0.5],
+    addSurfaceDetail(makeMaterial(0x797772), 'roof')
+  );
+  box(
+    group,
+    [x, 0.4, z - depth / 2 - 0.08],
+    [width + 0.12, 0.24, 0.22],
+    makeMaterial(0x5d5147)
+  );
 
   type WindowPart = [number, number, number, number, number, number];
   const frames: WindowPart[] = [];
@@ -124,12 +180,41 @@ const addBuilding = (
       for (let floor = 0; floor < floors; floor++) {
         const y = 1.7 + floor * ((height - 2.45) / Math.max(1, floors - 1));
         for (let column = 0; column < count; column++) {
-          const axis = (column + 0.5) * span / count - span / 2;
+          const rhythm = Math.sin(
+            (column + 1) * (x + side * 0.7) + z + floor * 0.44
+          );
+          const axis =
+            ((column + 0.5) * span) / count -
+            span / 2 +
+            (hospital ? 0 : rhythm * 0.18);
           const face = (lengthwise ? width : depth) / 2;
-          const add = (set: WindowPart[], offset: number, vertical: number, w: number, h: number, thickness: number) => {
-            set.push(lengthwise
-              ? [x + side * (face + offset), y + vertical, z + axis, thickness, h, w]
-              : [x + axis, y + vertical, z + side * (face + offset), w, h, thickness]);
+          const add = (
+            set: WindowPart[],
+            offset: number,
+            vertical: number,
+            w: number,
+            h: number,
+            thickness: number
+          ) => {
+            set.push(
+              lengthwise
+                ? [
+                    x + side * (face + offset),
+                    y + vertical,
+                    z + axis,
+                    thickness,
+                    h,
+                    w,
+                  ]
+                : [
+                    x + axis,
+                    y + vertical,
+                    z + side * (face + offset),
+                    w,
+                    h,
+                    thickness,
+                  ]
+            );
           };
           add(frames, 0.04, 0, 1.26, 1.42, 0.1);
           add(panes, 0.095, 0, 1.08, 1.22, 0.035);
@@ -140,7 +225,9 @@ const addBuilding = (
     }
   }
   for (const [parts, material] of [
-    [frames, makeMaterial(0x2e4147)], [panes, glass], [sills, sash],
+    [frames, makeMaterial(hospital ? 0x2e4147 : 0x594d40)],
+    [panes, glass],
+    [sills, sash],
   ] satisfies [WindowPart[], THREE.Material][]) {
     const details = new THREE.InstancedMesh(geometry, material, parts.length);
     parts.forEach(([px, py, pz, w, h, d], index) => {
@@ -156,16 +243,36 @@ const addBuilding = (
   if (!hospital) {
     const roofColor = makeMaterial(0x685c50);
     for (const side of [-1, 1]) {
-      box(group, [x, height + 0.44, z + side * (depth / 2 - 0.05)], [width, 0.14, 0.13], roofColor);
-      box(group, [x + side * (width / 2 - 0.05), height + 0.44, z], [0.13, 0.14, depth], roofColor);
+      box(
+        group,
+        [x, height + 0.44, z + side * (depth / 2 - 0.05)],
+        [width, 0.14, 0.13],
+        roofColor
+      );
+      box(
+        group,
+        [x + side * (width / 2 - 0.05), height + 0.44, z],
+        [0.13, 0.14, depth],
+        roofColor
+      );
     }
     const caseMaterial = addSurfaceDetail(makeMaterial(0x7e8b8c), 'facade');
     const unitX = x + width * 0.2;
     const unitZ = z - depth * 0.21;
-    box(group, [unitX, height + 0.66, unitZ], [1.32, 0.56, 0.83], caseMaterial).name = 'Building collision hull';
+    box(
+      group,
+      [unitX, height + 0.66, unitZ],
+      [1.32, 0.56, 0.83],
+      caseMaterial
+    ).name = 'Building collision hull';
     const grille = makeMaterial(0x414d50);
     for (let slat = -2; slat <= 2; slat++) {
-      box(group, [unitX + slat * 0.19, height + 0.954, unitZ], [0.052, 0.02, 0.58], grille).castShadow = false;
+      box(
+        group,
+        [unitX + slat * 0.19, height + 0.954, unitZ],
+        [0.052, 0.02, 0.58],
+        grille
+      ).castShadow = false;
     }
   }
 
@@ -175,13 +282,34 @@ const addBuilding = (
       box(group, [x, brickY, z - depth / 2 - 0.04], [width, 0.045, 0.07], sash);
     }
   }
+  facadeParts.set(
+    shell,
+    group.children
+      .slice(firstPart)
+      .flatMap((part) => (part === shell ? shell.children : [part]))
+  );
+  if (!hospital) {
+    const vents = new THREE.Group();
+    group.add(vents);
+    const ventCount = 1 + (Math.abs(x + z) % 2);
+    const casing = makeMaterial(0x9a9c94);
+    for (let i = 0; i < ventCount; i++) {
+      box(
+        vents,
+        [x - width * 0.21 + i * 0.89, height + 0.54, z + depth * 0.26],
+        [0.57, 0.32, 0.42],
+        casing
+      );
+    }
+  }
+  return shell;
 };
 
 const addHospital = (group: THREE.Group) => {
   const white = makeMaterial(0xf0eee4);
   const red = makeMaterial(0xc95045);
   const glass = makeMaterial(0xa6c9d0, 0.28);
-  addBuilding(group, {
+  const shell = addBuilding(group, {
     x: -10,
     z: -13,
     width: 8,
@@ -191,6 +319,7 @@ const addHospital = (group: THREE.Group) => {
     floors: 2,
     hospital: true,
   });
+  const firstDetail = group.children.length;
   box(group, [-10, 8.05, -13], [7, 2.2, 6], white);
   box(group, [-10, 8.1, -9.93], [2.4, 0.45, 0.18], red);
   box(group, [-10, 8.1, -9.91], [0.45, 1.9, 0.18], red);
@@ -202,10 +331,11 @@ const addHospital = (group: THREE.Group) => {
   box(group, [-10, 4.65, -18.34], [4.8, 0.85, 0.2], sign);
   box(group, [-10, 4.65, -18.48], [0.28, 0.55, 0.1], red);
   box(group, [-10, 4.65, -18.48], [0.68, 0.2, 0.1], red);
+  facadeParts.get(shell)?.push(...group.children.slice(firstDetail));
 };
 
 const addCafe = (group: THREE.Group) => {
-  addBuilding(group, {
+  const shell = addBuilding(group, {
     x: 7,
     z: -13,
     width: 10,
@@ -214,6 +344,7 @@ const addCafe = (group: THREE.Group) => {
     color: 0xd9a77d,
     floors: 1,
   });
+  const firstDetail = group.children.length;
   const cream = makeMaterial(0xffedcf);
   const red = makeMaterial(0xb54e3e);
   box(group, [7, 2.45, -17.14], [4.2, 2.8, 0.18], makeMaterial(0x87a9ac, 0.35));
@@ -222,10 +353,17 @@ const addCafe = (group: THREE.Group) => {
   canopy.name = 'Building collision hull';
   for (let stripe = 0; stripe < 8; stripe += 1) {
     const stripeX = 3.9 + stripe * 0.88;
-    box(group, [stripeX, 4.25, -17.65], [0.45, 0.16, 1.13], red).rotation.x = -0.1;
-    box(group, [stripeX, 3.89, -18.15], [0.45, 0.65, 0.14], stripe % 2 === 0 ? red : cream);
+    box(group, [stripeX, 4.25, -17.65], [0.45, 0.16, 1.13], red).rotation.x =
+      -0.1;
+    box(
+      group,
+      [stripeX, 3.89, -18.15],
+      [0.45, 0.65, 0.14],
+      stripe % 2 === 0 ? red : cream
+    );
   }
   box(group, [7, 5.15, -17.2], [6.8, 0.55, 0.22], makeMaterial(0xf3ddbd));
+  facadeParts.get(shell)?.push(...group.children.slice(firstDetail));
 };
 
 const addCar = (group: THREE.Group, x: number, z: number) => {
@@ -238,7 +376,10 @@ const addCar = (group: THREE.Group, x: number, z: number) => {
   const wheel = makeMaterial(0x282729);
   for (const wheelX of [-1.2, 1.2]) {
     for (const wheelZ of [-0.88, 0.88]) {
-      const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.22, 12), wheel);
+      const tire = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.42, 0.42, 0.22, 12),
+        wheel
+      );
       tire.rotation.x = Math.PI / 2;
       tire.position.set(wheelX, -0.42, wheelZ);
       vehicle.add(tire);
@@ -247,7 +388,12 @@ const addCar = (group: THREE.Group, x: number, z: number) => {
   group.add(vehicle);
 };
 
-const addDeliveryVan = (group: THREE.Group, x: number, z: number, color: number) => {
+const addDeliveryVan = (
+  group: THREE.Group,
+  x: number,
+  z: number,
+  color: number
+) => {
   const van = new THREE.Group();
   van.position.set(x, 0.72, z);
   box(van, [0, 0, 0], [3.7, 1.35, 1.7], makeMaterial(color));
@@ -256,7 +402,10 @@ const addDeliveryVan = (group: THREE.Group, x: number, z: number, color: number)
   const tire = makeMaterial(0x282729);
   for (const wheelX of [-1.15, 1.15]) {
     for (const wheelZ of [-0.88, 0.88]) {
-      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.22, 12), tire);
+      const wheel = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.4, 0.4, 0.22, 12),
+        tire
+      );
       wheel.rotation.x = Math.PI / 2;
       wheel.position.set(wheelX, -0.46, wheelZ);
       van.add(wheel);
@@ -265,8 +414,14 @@ const addDeliveryVan = (group: THREE.Group, x: number, z: number, color: number)
   group.add(van);
 };
 
-const addMarketShop = (group: THREE.Group, x: number, z: number, color: number, awningColor: number) => {
-  addBuilding(group, {
+const addMarketShop = (
+  group: THREE.Group,
+  x: number,
+  z: number,
+  color: number,
+  awningColor: number
+) => {
+  const shell = addBuilding(group, {
     x,
     z,
     width: 7,
@@ -275,18 +430,36 @@ const addMarketShop = (group: THREE.Group, x: number, z: number, color: number, 
     color,
     floors: 1,
   });
+  const firstDetail = group.children.length;
   const awning = makeMaterial(0xffe6c6);
   const stripe = makeMaterial(awningColor);
   box(group, [x, 3.8, z - 3.45], [5.4, 0.16, 1.05], awning).rotation.x = -0.1;
   for (let index = 0; index < 6; index += 1) {
     const stripeX = x - 2.25 + index * 0.9;
-    box(group, [stripeX, 3.9, z - 3.5], [0.42, 0.16, 1.03], stripe).rotation.x = -0.1;
-    box(group, [stripeX, 3.57, z - 3.96], [0.42, 0.5, 0.12], index % 2 === 0 ? stripe : awning);
+    box(group, [stripeX, 3.9, z - 3.5], [0.42, 0.16, 1.03], stripe).rotation.x =
+      -0.1;
+    box(
+      group,
+      [stripeX, 3.57, z - 3.96],
+      [0.42, 0.5, 0.12],
+      index % 2 === 0 ? stripe : awning
+    );
   }
-  box(group, [x, 2.3, z - 3.12], [3.2, 2.4, 0.14], makeMaterial(0x8db0ad, 0.32));
+  box(
+    group,
+    [x, 2.3, z - 3.12],
+    [3.2, 2.4, 0.14],
+    makeMaterial(0x8db0ad, 0.32)
+  );
+  facadeParts.get(shell)?.push(...group.children.slice(firstDetail));
 };
 
-const addDirectionSign = (group: THREE.Group, x: number, z: number, label: string) => {
+const addDirectionSign = (
+  group: THREE.Group,
+  x: number,
+  z: number,
+  label: string
+) => {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 160;
@@ -301,7 +474,12 @@ const addDirectionSign = (group: THREE.Group, x: number, z: number, label: strin
   context.font = 'bold 46px system-ui, sans-serif';
   context.textAlign = 'center';
   context.textBaseline = 'middle';
-  context.fillText(label, canvas.width / 2, canvas.height / 2, canvas.width - 34);
+  context.fillText(
+    label,
+    canvas.width / 2,
+    canvas.height / 2,
+    canvas.width - 34
+  );
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   const board = new THREE.Mesh(
@@ -316,14 +494,20 @@ const addDirectionSign = (group: THREE.Group, x: number, z: number, label: strin
 const addLighthouse = (group: THREE.Group, x: number, z: number) => {
   const white = makeMaterial(0xf3ead5);
   const red = makeMaterial(0xc95a4b);
-  const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 2.15, 23, 16), white);
+  const tower = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.25, 2.15, 23, 16),
+    white
+  );
   tower.position.set(x, 11.7, z);
   tower.name = 'Building collision hull';
   tower.castShadow = true;
   tower.receiveShadow = true;
   group.add(tower);
   for (const y of [6.8, 15.2]) {
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(1.65, 1.85, 1.25, 16), red);
+    const band = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.65, 1.85, 1.25, 16),
+      red
+    );
     band.position.set(x, y, z);
     band.castShadow = true;
     group.add(band);
@@ -351,17 +535,39 @@ const addLighthouse = (group: THREE.Group, x: number, z: number) => {
   box(group, [x, 0.35, z], [7, 0.7, 7], makeMaterial(0x867b65));
 };
 
-const addFishingBoat = (group: THREE.Group, x: number, z: number, color: number, scale = 1) => {
+const addFishingBoat = (
+  group: THREE.Group,
+  x: number,
+  z: number,
+  color: number,
+  scale = 1
+) => {
   const boat = new THREE.Group();
   boat.position.set(x, -0.02, z);
-  const hull = new THREE.Mesh(new THREE.ConeGeometry(1.2 * scale, 4.8 * scale, 5), makeMaterial(color));
+  const hull = new THREE.Mesh(
+    new THREE.ConeGeometry(1.2 * scale, 4.8 * scale, 5),
+    makeMaterial(color)
+  );
   hull.rotation.z = Math.PI / 2;
   hull.position.y = 0.45 * scale;
   hull.castShadow = true;
   boat.add(hull);
-  box(boat, [0, 1.05 * scale, 0], [1.5 * scale, 1.15 * scale, 1.7 * scale], makeMaterial(0xf2e5c7));
-  box(boat, [0.05, 2.5 * scale, 0], [0.13, 3.2 * scale, 0.13], makeMaterial(0x5c4937));
-  const sail = new THREE.Mesh(new THREE.ConeGeometry(1.25 * scale, 2.2 * scale, 3), makeMaterial(0xf2e1b5));
+  box(
+    boat,
+    [0, 1.05 * scale, 0],
+    [1.5 * scale, 1.15 * scale, 1.7 * scale],
+    makeMaterial(0xf2e5c7)
+  );
+  box(
+    boat,
+    [0.05, 2.5 * scale, 0],
+    [0.13, 3.2 * scale, 0.13],
+    makeMaterial(0x5c4937)
+  );
+  const sail = new THREE.Mesh(
+    new THREE.ConeGeometry(1.25 * scale, 2.2 * scale, 3),
+    makeMaterial(0xf2e1b5)
+  );
   sail.rotation.z = Math.PI / 2;
   sail.position.set(0.1, 2.65 * scale, -0.5 * scale);
   boat.add(sail);
@@ -379,8 +585,16 @@ const addSeawall = (group: THREE.Group) => {
   box(group, [3, 2.35, 6.4], [58, 0.2, 0.9], capstone);
 };
 
-const addStreet = (group: THREE.Group, x: number, z: number, width: number, depth: number, color: THREE.Material) => {
-  groundPlane(group, [x, 0.035, z], [width, depth], color).name = 'Playable road';
+const addStreet = (
+  group: THREE.Group,
+  x: number,
+  z: number,
+  width: number,
+  depth: number,
+  color: THREE.Material
+) => {
+  groundPlane(group, [x, 0.035, z], [width, depth], color).name =
+    'Playable road';
 };
 
 const addCurvedRoad = (
@@ -409,21 +623,32 @@ const addCurvedRoad = (
     const offsetX = (-tangentZ / length) * (width / 2);
     const offsetZ = (tangentX / length) * (width / 2);
     vertices.push(
-      point.x + offsetX, 0.04, point.z + offsetZ,
-      point.x - offsetX, 0.04, point.z - offsetZ
+      point.x + offsetX,
+      0.04,
+      point.z + offsetZ,
+      point.x - offsetX,
+      0.04,
+      point.z - offsetZ
     );
     if (index > 0) {
       const current = index * 2;
       const previousPair = current - 2;
       indices.push(
-        previousPair, current, previousPair + 1,
-        previousPair + 1, current, current + 1
+        previousPair,
+        current,
+        previousPair + 1,
+        previousPair + 1,
+        current,
+        current + 1
       );
     }
   });
 
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute(vertices, 3)
+  );
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
   const road = new THREE.Mesh(geometry, material);
@@ -449,19 +674,25 @@ const addCrosswalk = (
   }
 };
 
-const addCity = (scene: THREE.Scene, atmosphere: ReturnType<typeof createCityAtmosphere>) => {
+const addCity = (
+  scene: THREE.Scene,
+  atmosphere: ReturnType<typeof createCityAtmosphere>
+) => {
   const city = new THREE.Group();
   scene.add(city);
   const trees = createCoastalTrees(city);
 
   const grass = addSurfaceDetail(makeMaterial(0x8c995f), 'terrain');
-  const asphalt = addSurfaceDetail(new THREE.MeshPhysicalMaterial({
-    color: 0x414447,
-    roughness: 0.79,
-    metalness: 0.02,
-    clearcoat: 0.08,
-    clearcoatRoughness: 0.67,
-  }), 'asphalt');
+  const asphalt = addSurfaceDetail(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x414447,
+      roughness: 0.79,
+      metalness: 0.02,
+      clearcoat: 0.08,
+      clearcoatRoughness: 0.67,
+    }),
+    'asphalt'
+  );
   const sidewalk = addSurfaceDetail(makeMaterial(0xc7c0ad), 'concrete');
   const lanePaint = makeMaterial(0xd7c9a7);
   const crosswalkPaint = makeMaterial(0xe8e3d5);
@@ -477,7 +708,6 @@ const addCity = (scene: THREE.Scene, atmosphere: ReturnType<typeof createCityAtm
     addStreet(city, x, z, width, depth, asphalt);
   }
 
-
   for (const [x, z, width, depth] of [
     [-4, 5.25, 65, 2.5],
     [-4, -5.25, 65, 2.5],
@@ -488,7 +718,8 @@ const addCity = (scene: THREE.Scene, atmosphere: ReturnType<typeof createCityAtm
     [-23.25, -11, 2.5, 30],
     [-12.75, -11, 2.5, 30],
   ] as const) {
-    groundPlane(city, [x, 0.015, z], [width, depth], sidewalk).name = 'Playable road';
+    groundPlane(city, [x, 0.015, z], [width, depth], sidewalk).name =
+      'Playable road';
   }
 
   for (let x = -30; x <= 21; x += 7) {
@@ -529,24 +760,39 @@ const addCity = (scene: THREE.Scene, atmosphere: ReturnType<typeof createCityAtm
 
   const marketSquare = makeMaterial(0xb9a98c);
   groundPlane(city, [-18, 0.008, -48], [30, 24], marketSquare);
-  addCurvedRoad(city, [
-    { x: -18, z: -24 },
-    { x: -18, z: -48 },
-  ], ROAD_WIDTH, asphalt);
-  addCurvedRoad(city, [
-    { x: -8, z: -48 },
-    { x: 4, z: -48 },
-    { x: 17, z: -48 },
-    { x: 30, z: -48 },
-  ], ROAD_WIDTH, asphalt);
-  addCurvedRoad(city, [
-    { x: -31, z: -48 },
-    { x: -42, z: -48 },
-    { x: -42, z: -29 },
-    { x: -42, z: -21 },
-    { x: -35, z: -15 },
-    { x: -18, z: -15 },
-  ], ROAD_WIDTH, asphalt);
+  addCurvedRoad(
+    city,
+    [
+      { x: -18, z: -24 },
+      { x: -18, z: -48 },
+    ],
+    ROAD_WIDTH,
+    asphalt
+  );
+  addCurvedRoad(
+    city,
+    [
+      { x: -8, z: -48 },
+      { x: 4, z: -48 },
+      { x: 17, z: -48 },
+      { x: 30, z: -48 },
+    ],
+    ROAD_WIDTH,
+    asphalt
+  );
+  addCurvedRoad(
+    city,
+    [
+      { x: -31, z: -48 },
+      { x: -42, z: -48 },
+      { x: -42, z: -29 },
+      { x: -42, z: -21 },
+      { x: -35, z: -15 },
+      { x: -18, z: -15 },
+    ],
+    ROAD_WIDTH,
+    asphalt
+  );
 
   const parkLoop = [
     { x: 28, z: -48 },
@@ -562,17 +808,23 @@ const addCity = (scene: THREE.Scene, atmosphere: ReturnType<typeof createCityAtm
     { x: 29, z: -56 },
   ];
   addCurvedRoad(city, parkLoop, ROAD_WIDTH, asphalt, true);
-  addCurvedRoad(city, [
-    { x: 55, z: -63 },
-    { x: 66, z: -62 },
-    { x: 74, z: -53 },
-    { x: 77, z: -41 },
-    { x: 76, z: -30 },
-    { x: 69, z: -21 },
-  ], ROAD_WIDTH, asphalt);
+  addCurvedRoad(
+    city,
+    [
+      { x: 55, z: -63 },
+      { x: 66, z: -62 },
+      { x: 74, z: -53 },
+      { x: 77, z: -41 },
+      { x: 76, z: -30 },
+      { x: 69, z: -21 },
+    ],
+    ROAD_WIDTH,
+    asphalt
+  );
 
   const bridgeDeck = makeMaterial(0x777a76);
-  box(city, [12, -0.15, -48], [39, 0.32, 8.5], bridgeDeck).name = 'Playable road';
+  box(city, [12, -0.15, -48], [39, 0.32, 8.5], bridgeDeck).name =
+    'Playable road';
   const bridgeRail = makeMaterial(0xb8b3a5);
   for (const z of [-52.6, -43.4]) {
     box(city, [12, 0.75, z], [38, 1.1, 0.28], bridgeRail);
@@ -683,7 +935,7 @@ const addCity = (scene: THREE.Scene, atmosphere: ReturnType<typeof createCityAtm
   addDirectionSign(city, -6.2, -44, 'PARK BRIDGE');
   addDirectionSign(city, 30.5, -40, 'PARK LOOP');
   addDirectionSign(city, 45, -5.5, 'HARBOR');
-  addDirectionSign(city, 63, -24.8, 'PARK / HOME');
+  addDirectionSign(city, 63, -24.8, 'PARK / RESIDENCES');
 
   for (const [x, z, scale] of [
     [-35, -7, 1.05],
@@ -701,20 +953,43 @@ const addCity = (scene: THREE.Scene, atmosphere: ReturnType<typeof createCityAtm
     trees.plant(x, z, scale);
   }
   const harborTraffic = new THREE.Group();
+  harborTraffic.name = 'Harbor traffic';
   city.add(harborTraffic);
-  addCar(harborTraffic, 0, 0);
+  const harborCar = new THREE.Group();
+  harborCar.rotation.y = -Math.PI / 2;
+  addCar(harborCar, 0, 0);
+  harborTraffic.add(harborCar);
   const coastalRoute = new THREE.CatmullRomCurve3(
-    coastRoad.map(({ x, z }) => new THREE.Vector3(x, 0, z + 1.8))
+    [
+      ...coastRoad.map(({ x, z }) => new THREE.Vector3(x, 0, z + 1.8)),
+      ...coastRoad
+        .slice()
+        .reverse()
+        .map(({ x, z }) => new THREE.Vector3(x, 0, z - 1.8)),
+    ],
+    true,
+    'centripetal'
   );
   const vehiclePosition = new THREE.Vector3();
   const vehicleHeading = new THREE.Vector3();
 
   const lamp = makeMaterial(0x4d4a42);
   const lantern = makeMaterial(0xffe6aa, 0.3);
-  for (const [x, z] of [[-8, 5.6], [8, 5.6], [20, -7], [20, -19], [-18, -17]] as const) {
-    box(city, [x, 3, z], [0.16, 6, 0.16], lamp);
-    box(city, [x + 0.45, 5.85, z], [1.1, 0.18, 0.18], lamp);
-    box(city, [x + 0.9, 5.65, z], [0.5, 0.3, 0.35], lantern);
+  const lamps: THREE.Group[] = [];
+  for (const [x, z] of [
+    [-8, 5.6],
+    [8, 5.6],
+    [20, -7],
+    [20, -19],
+    [-18, -17],
+  ] as const) {
+    const post = new THREE.Group();
+    post.position.set(x, 0, z);
+    city.add(post);
+    lamps.push(post);
+    box(post, [0, 3, 0], [0.16, 6, 0.16], lamp);
+    box(post, [0.45, 5.85, 0], [1.1, 0.18, 0.18], lamp);
+    box(post, [0.9, 5.65, 0], [0.5, 0.3, 0.35], lantern);
   }
 
   const harborWall = makeMaterial(0xbab5a8);
@@ -724,13 +999,22 @@ const addCity = (scene: THREE.Scene, atmosphere: ReturnType<typeof createCityAtm
     box(city, [x, 2.05, -15.5], [0.4, 1.05, 0.75], harborWall);
   }
 
-  for (const [x, z, scale] of [[-76, 4, 0.88], [-68, 2.7, 1.05], [-61, 4.9, 0.75], [-51, 3.6, 0.93], [35.5, 4.2, 0.71], [46.5, -4.3, 0.82], [66, -18.2, 0.82]]) {
+  for (const [x, z, scale] of [
+    [-76, 4, 0.88],
+    [-68, 2.7, 1.05],
+    [-61, 4.9, 0.75],
+    [-51, 3.6, 0.93],
+    [35.5, 4.2, 0.71],
+    [46.5, -4.3, 0.82],
+    [66, -18.2, 0.82],
+  ]) {
     if (x !== undefined && z !== undefined) trees.plant(x, z, scale);
   }
   addHarborIslands(city, trees);
   const swayTrees = trees.finish();
   const sea = createWaterfront(city, trees.trees, atmosphere.sunDirection);
   const bay = groundPlane(city, [0, -0.39, -48], [1500, 1500], sea.material);
+  bay.name = 'Harbor ocean';
   bay.receiveShadow = false;
   const waterSurfaces = [
     groundPlane(city, [8, -0.12, 34], [190, 58], sea.material),
@@ -742,31 +1026,82 @@ const addCity = (scene: THREE.Scene, atmosphere: ReturnType<typeof createCityAtm
     dispose: sea.dispose,
     harborLand,
     waterSurfaces,
-    update(time: number, night: number) {
-      swayTrees(time);
-      sea.update(time, night);
-      const phase = (time * 0.10 + 0.19) % 2;
-      const forward = phase <= 1;
-      const progress = forward ? phase : 2 - phase;
+    update(
+      time: number,
+      night: number,
+      hole: THREE.Vector3,
+      delta: number,
+      detail: boolean
+    ) {
+      swayTrees(time, hole);
+      for (const post of lamps) {
+        const pull = Math.max(0, 1 - post.position.distanceTo(hole) / 13) ** 2;
+        const ease = 1 - Math.exp(-delta * 7);
+        post.rotation.x = THREE.MathUtils.lerp(
+          post.rotation.x,
+          (hole.z - post.position.z) * pull * 0.013,
+          ease
+        );
+        post.rotation.z = THREE.MathUtils.lerp(
+          post.rotation.z,
+          (post.position.x - hole.x) * pull * 0.013,
+          ease
+        );
+      }
+      sea.update(time, night, detail);
+      const progress = (time * 0.045 + 0.09) % 1;
       coastalRoute.getPointAt(progress, vehiclePosition);
       coastalRoute.getTangentAt(progress, vehicleHeading);
       harborTraffic.position.copy(vehiclePosition);
-      harborTraffic.position.z += forward ? 0 : -3.6;
-      harborTraffic.rotation.y = Math.atan2(vehicleHeading.x, vehicleHeading.z) + (forward ? 0 : Math.PI);
+      harborTraffic.rotation.y = Math.atan2(vehicleHeading.x, vehicleHeading.z);
     },
     sites: [
-      { name: 'Harbor Hospital', x: -10, z: -13, height: 9, spillZ: 0, root: hospital },
-      { name: 'Harbor Café', x: 7, z: -13, height: 5.8, spillZ: 0, root: cafe },
+      {
+        name: 'Harbor Hospital',
+        x: -10,
+        z: -13,
+        height: 9,
+        spillZ: 0,
+        root: hospital,
+        structure: {
+          width: 8,
+          depth: 10,
+          upper: { width: 7, depth: 6, base: 7.37 },
+        },
+      },
+      {
+        name: 'Harbor Café',
+        x: 7,
+        z: -13,
+        height: 5.8,
+        spillZ: 0,
+        root: cafe,
+        structure: { width: 10, depth: 8 },
+      },
     ],
   };
 };
 
 const createGarbageModel = (kind: CollectibleKind) => {
   const model = new THREE.Group();
-  const part = (geometry: THREE.BufferGeometry, color: number, x = 0, y = 0, z = 0, metalness = 0) => {
-    const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
-      color, roughness: 0.58, metalness, emissive: color, emissiveIntensity: 0.13,
-    }));
+  const part = (
+    geometry: THREE.BufferGeometry,
+    color: number,
+    x = 0,
+    y = 0,
+    z = 0,
+    metalness = 0
+  ) => {
+    const mesh = new THREE.Mesh(
+      geometry,
+      new THREE.MeshStandardMaterial({
+        color,
+        roughness: 0.58,
+        metalness,
+        emissive: color,
+        emissiveIntensity: 0.13,
+      })
+    );
     mesh.position.set(x, y, z);
     model.add(mesh);
     return mesh;
@@ -774,43 +1109,115 @@ const createGarbageModel = (kind: CollectibleKind) => {
   let growth = 0.05;
   switch (kind) {
     case 'bottle': {
-      const profile = [[0, -0.37], [0.19, -0.37], [0.22, -0.28], [0.19, 0.16], [0.1, 0.29], [0.095, 0.39], [0, 0.39]];
-      part(new THREE.LatheGeometry(profile.map(([x = 0, y = 0]) => new THREE.Vector2(x, y)), 12), 0x46bda8);
-      part(new THREE.CylinderGeometry(0.106, 0.106, 0.085, 12), 0xdceef1, 0, 0.39);
-      part(new THREE.CylinderGeometry(0.214, 0.22, 0.21, 12, 1, true), 0x1c7390, 0, -0.08);
+      const profile = [
+        [0, -0.37],
+        [0.19, -0.37],
+        [0.22, -0.28],
+        [0.19, 0.16],
+        [0.1, 0.29],
+        [0.095, 0.39],
+        [0, 0.39],
+      ];
+      part(
+        new THREE.LatheGeometry(
+          profile.map(([x = 0, y = 0]) => new THREE.Vector2(x, y)),
+          12
+        ),
+        0x46bda8
+      );
+      part(
+        new THREE.CylinderGeometry(0.106, 0.106, 0.085, 12),
+        0xdceef1,
+        0,
+        0.39
+      );
+      part(
+        new THREE.CylinderGeometry(0.214, 0.22, 0.21, 12, 1, true),
+        0x1c7390,
+        0,
+        -0.08
+      );
       growth = 0.075;
       break;
     }
     case 'can': {
-      const shell = new THREE.LatheGeometry([
-        new THREE.Vector2(0.21, -0.28), new THREE.Vector2(0.22, -0.17),
-        new THREE.Vector2(0.105, -0.015), new THREE.Vector2(0.20, 0.15),
-        new THREE.Vector2(0.19, 0.24),
-      ], 10);
+      const shell = new THREE.LatheGeometry(
+        [
+          new THREE.Vector2(0.21, -0.28),
+          new THREE.Vector2(0.22, -0.17),
+          new THREE.Vector2(0.105, -0.015),
+          new THREE.Vector2(0.2, 0.15),
+          new THREE.Vector2(0.19, 0.24),
+        ],
+        10
+      );
       part(shell, 0xd94b49, 0, 0, 0, 0.36).scale.z = 0.67;
       for (const y of [-0.28, 0.24])
-        part(new THREE.CylinderGeometry(0.2, 0.21, 0.036, 10), 0xc5d0da, 0, y, 0, 0.62).scale.z = 0.67;
-      part(new THREE.TorusGeometry(0.058, 0.012, 5, 9), 0xd1e0e8, 0, 0.268).rotation.x = -Math.PI / 2;
+        part(
+          new THREE.CylinderGeometry(0.2, 0.21, 0.036, 10),
+          0xc5d0da,
+          0,
+          y,
+          0,
+          0.62
+        ).scale.z = 0.67;
+      part(
+        new THREE.TorusGeometry(0.058, 0.012, 5, 9),
+        0xd1e0e8,
+        0,
+        0.268
+      ).rotation.x = -Math.PI / 2;
       growth = 0.07;
       break;
     }
     case 'box':
       part(new THREE.BoxGeometry(0.67, 0.39, 0.54), 0xb67c48, 0, -0.12);
       for (const side of [-1, 1]) {
-        part(new THREE.BoxGeometry(0.35, 0.045, 0.52), 0xd7a86c, side * 0.25, 0.125).rotation.z = side * 0.34;
-        part(new THREE.BoxGeometry(0.24, 0.037, 0.28), 0xa46e45, 0, 0.135, side * 0.23).rotation.x = side * 0.33;
+        part(
+          new THREE.BoxGeometry(0.35, 0.045, 0.52),
+          0xd7a86c,
+          side * 0.25,
+          0.125
+        ).rotation.z = side * 0.34;
+        part(
+          new THREE.BoxGeometry(0.24, 0.037, 0.28),
+          0xa46e45,
+          0,
+          0.135,
+          side * 0.23
+        ).rotation.x = side * 0.33;
       }
       growth = 0.105;
       break;
     case 'metal':
-      part(new THREE.TorusGeometry(0.23, 0.075, 5, 8, Math.PI * 1.45), 0x8ca8be, 0, 0, 0, 0.75);
-      part(new THREE.CylinderGeometry(0.18, 0.18, 0.105, 6), 0x5d6a77, 0.16, -0.06, 0.08, 0.7).rotation.z = -0.35;
+      part(
+        new THREE.TorusGeometry(0.23, 0.075, 5, 8, Math.PI * 1.45),
+        0x8ca8be,
+        0,
+        0,
+        0,
+        0.75
+      );
+      part(
+        new THREE.CylinderGeometry(0.18, 0.18, 0.105, 6),
+        0x5d6a77,
+        0.16,
+        -0.06,
+        0.08,
+        0.7
+      ).rotation.z = -0.35;
       growth = 0.09;
       break;
     case 'bag': {
       const bag = part(new THREE.IcosahedronGeometry(0.35, 1), 0xa593ce);
       bag.scale.set(1, 0.85, 0.75);
-      part(new THREE.ConeGeometry(0.14, 0.25, 5), 0xc1afd8, 0.02, 0.28, 0).rotation.z = -0.22;
+      part(
+        new THREE.ConeGeometry(0.14, 0.25, 5),
+        0xc1afd8,
+        0.02,
+        0.28,
+        0
+      ).rotation.z = -0.22;
       growth = 0.065;
       break;
     }
@@ -821,18 +1228,40 @@ const createGarbageModel = (kind: CollectibleKind) => {
       growth = 0.08;
       break;
     case 'toxic': {
-      part(new THREE.CylinderGeometry(0.25, 0.25, 0.57, 9), 0x71874f, 0, 0, 0, 0.31);
+      part(
+        new THREE.CylinderGeometry(0.25, 0.25, 0.57, 9),
+        0x71874f,
+        0,
+        0,
+        0,
+        0.31
+      );
       for (const y of [-0.2, 0.2])
-        part(new THREE.CylinderGeometry(0.271, 0.271, 0.055, 9), 0x424d35, 0, y);
-      const seal = part(new THREE.OctahedronGeometry(0.1), 0xcced4e, 0, 0.025, 0.25);
+        part(
+          new THREE.CylinderGeometry(0.271, 0.271, 0.055, 9),
+          0x424d35,
+          0,
+          y
+        );
+      const seal = part(
+        new THREE.OctahedronGeometry(0.1),
+        0xcced4e,
+        0,
+        0.025,
+        0.25
+      );
       seal.scale.set(1, 1, 0.22);
       growth = 0.11;
       break;
     }
     case 'smog': {
       for (let plume = 0; plume < 3; plume++) {
-        const cloud = part(new THREE.IcosahedronGeometry(0.22 + plume * 0.035, 0),
-          plume % 2 === 0 ? 0x9fb246 : 0x829438, (plume - 1) * 0.24, plume * 0.1);
+        const cloud = part(
+          new THREE.IcosahedronGeometry(0.22 + plume * 0.035, 0),
+          plume % 2 === 0 ? 0x9fb246 : 0x829438,
+          (plume - 1) * 0.24,
+          plume * 0.1
+        );
         cloud.scale.set(1.38, 0.79, 1);
         cloud.material.transparent = true;
         cloud.material.opacity = 0.65;
@@ -842,14 +1271,25 @@ const createGarbageModel = (kind: CollectibleKind) => {
       break;
     }
     case 'rubble':
-      part(new THREE.DodecahedronGeometry(0.27, 0), 0x748894).scale.set(1.3, 0.72, 0.86);
-      part(new THREE.DodecahedronGeometry(0.13, 0), 0xb0997c, 0.19, -0.02, 0.09);
+      part(new THREE.DodecahedronGeometry(0.27, 0), 0x748894).scale.set(
+        1.3,
+        0.72,
+        0.86
+      );
+      part(
+        new THREE.DodecahedronGeometry(0.13, 0),
+        0xb0997c,
+        0.19,
+        -0.02,
+        0.09
+      );
       growth = 0.06;
       break;
     case 'paper': {
       const sheet = new THREE.PlaneGeometry(0.54, 0.46, 2, 2);
       const points = sheet.getAttribute('position');
-      for (let i = 0; i < points.count; i++) points.setZ(i, Math.sin(i * 2.3) * 0.085);
+      for (let i = 0; i < points.count; i++)
+        points.setZ(i, Math.sin(i * 2.3) * 0.085);
       sheet.computeVertexNormals();
       const paper = part(sheet, 0xffefd5);
       paper.material.side = THREE.DoubleSide;
@@ -872,9 +1312,12 @@ const disposeSceneObject = (root: THREE.Object3D) => {
     if (!(object instanceof THREE.Mesh)) return;
     if (object instanceof THREE.InstancedMesh) object.dispose();
     geometries.add(object.geometry);
-    for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+    for (const material of Array.isArray(object.material)
+      ? object.material
+      : [object.material]) {
       materials.add(material);
-      if (material instanceof THREE.MeshBasicMaterial && material.map) maps.add(material.map);
+      if (material instanceof THREE.MeshBasicMaterial && material.map)
+        maps.add(material.map);
     }
   });
   geometries.forEach((geometry) => geometry.dispose());
@@ -886,8 +1329,14 @@ export const createNeighborhood = (
   container: HTMLDivElement,
   onProgress: (progress: NeighborhoodProgress) => void,
   onMessage: DefenseMessage,
-  mapCanvas: HTMLCanvasElement
+  mapCanvas: HTMLCanvasElement,
+  wallHintMarker: HTMLDivElement,
+  {
+    initiallyPaused = false,
+    gameMode = 'standard',
+  }: { initiallyPaused?: boolean; gameMode?: GameMode } = {}
 ) => {
+  const rules = extraMode(gameMode);
   const scene = new THREE.Scene();
   const fog = new THREE.Fog(0xa0b9d0, 90, 450);
   scene.fog = fog;
@@ -902,74 +1351,131 @@ export const createNeighborhood = (
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.domElement.className = 'neighborhood-canvas';
-  renderer.domElement.setAttribute('aria-label', 'Playable city. Click the ground to place. Use arrows to move and climb. Drag to orbit or scroll to zoom.');
+  renderer.domElement.setAttribute(
+    'aria-label',
+    'Harbor District. Click or tap a road or rooftop to move there. Use the arrow keys to move and climb. Drag to orbit. Scroll to zoom.'
+  );
   renderer.domElement.tabIndex = 0;
   container.appendChild(renderer.domElement);
 
-  const atmosphere = createCityAtmosphere(scene, fog);
+  const atmosphere = createCityAtmosphere(scene, fog, rules?.lighting);
+  const coast = createCoastalLandscape(
+    scene,
+    atmosphere.sunDirection,
+    fog.color
+  );
   const city = addCity(scene, atmosphere);
   const metro = createMetropolis(scene, renderer);
 
-
   const hole = new THREE.Group();
-  const visual = createGuardianVisual(hole);
+  const appearance = new THREE.Group();
+  hole.add(appearance);
+  const visual = createGuardianVisual(appearance);
   const lens = new THREE.Mesh(
     new THREE.TorusGeometry(1.02, 0.11, 8, 48),
     new THREE.MeshPhysicalMaterial({
-      color: 0xc7a3f9, transmission: 0.93, thickness: 0.6, ior: 1.7, roughness: 0.11,
+      color: 0xc7a3f9,
+      transmission: 0.93,
+      thickness: 0.6,
+      ior: 1.7,
+      roughness: 0.11,
     })
   );
   lens.rotation.x = Math.PI / 2;
   lens.position.y = 0.09;
   lens.visible = false;
-  hole.add(lens);
-  hole.position.set(START.x, 0.15, START.z);
+  appearance.add(lens);
+  hole.position.set(STANDARD_START.x, 0.15, STANDARD_START.z);
   scene.add(hole);
 
-  const mission = createMission();
-  const audio = createMissionAudio();
+  const mission = createMission(rules);
+  const scoreEvents: ScoreEvent[] = [];
+  visual.update(0, 0, mission.radius, 0, false, true);
+  const audio = createMissionAudio(rules?.musicPace);
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let shakeStarted = -Infinity;
+  let shakeStrength = 0;
+  const sites = [...city.sites, ...metro.sites];
+  const protectedSites =
+    rules?.meteors === null
+      ? []
+      : sites.filter(
+          (site) => !rules?.sites || rules.sites.includes(site.name)
+        );
   const defense = createCityDefense(
-    scene, city.sites.concat(metro.sites),
-    destroyed => {
+    scene,
+    protectedSites,
+    (destroyed, point, magnitude) => {
       audio.play(destroyed ? 'destroy' : 'impact');
-    }, 0,
-    (growth, source) => {
+      shakeStarted = cityTime;
+      shakeStrength =
+        Math.max(0, 1 - camera.position.distanceTo(point) / 100) *
+        (0.23 + magnitude * 0.17);
+    },
+    0,
+    (growth, source, capture) => {
       mission.absorb(growth);
+      if (!rules && capture)
+        scoreEvents.push({
+          kind: 'asteroid',
+          id: capture.id,
+          at: Math.round(duration * 1000),
+          spawn: capture.spawn,
+          rescue: capture.rescue,
+        });
       visual.burst(source === 'asteroid' ? 1 : 0.48);
       audio.play(source === 'asteroid' ? 'asteroid' : 'collect');
     },
     () => audio.play('approach'),
-    () => audio.play('intercept')
+    () => audio.play('intercept'),
+    6,
+    rules ? { rules } : { standardScoring: true }
   );
   let phase = mission.phase;
-  let countdown = CLEANUP_SECONDS;
-  const kinds: CollectibleKind[] = ['paper', 'bottle', 'can', 'box', 'metal', 'bag', 'carton', 'toxic', 'rubble', 'smog'];
-  const garbageModels = kinds.map(createGarbageModel);
-  const clusters = [
-    [-18, 0], [-18, -9], [-18, -21], [-18, -35], [3, 0], [21, -23],
-    [37, 0], [-25, 5.5], [-8, -5.5], [26, -26.5], [-27, -48], [-42, -28], [42, -42], [56, -50], [32, -55], [48, -60],
-    [-80, -78], [-36, -78], [4, -78], [45, -78], [89, -78], [-145, -88], [-61, -88], [107, -88],
-    [-124, -119], [-36, -119], [45, -119], [133, -119],
-    [-80, -160], [4, -160], [89, -201], [-124, -242], [45, -242],
+  let countdown = rules?.seconds ?? CLEANUP_SECONDS;
+  const events = rules?.randomEvents ? chaosTimeline() : [];
+  let chaosEvent: ChaosEvent | undefined;
+  let nextEvent = 0;
+  let eventEnds = 0;
+  const kinds: CollectibleKind[] = [
+    'paper',
+    'bottle',
+    'can',
+    'box',
+    'metal',
+    'bag',
+    'carton',
+    'toxic',
+    'rubble',
+    'smog',
   ];
-  const offsets = [[-2.1, -2], [-0.4, -2.9], [1.1, -2.4], [2.7, -0.7], [0.4, 2.2]];
-  const collectibles = clusters.flatMap(([x = 0, z = 0], cluster) =>
-    offsets.flatMap(([dx = 0, dz = 0], index) => {
-      if (cluster === 0 && index === 4) return [];
-      const template = garbageModels[(cluster + index) % garbageModels.length];
-      if (!template) return [];
-      const root = new THREE.Group();
-      const position = { x: x + dx, z: z + dz };
-      root.position.set(position.x, 0, position.z);
-      root.add(template.model.clone());
-      scene.add(root);
-      const collectible: Collectible = {
-        root, position, radius: 0.42, growth: template.growth, absorbing: false,
-        elapsed: 0, startPosition: new THREE.Vector3(),
-      };
-      return [collectible];
-    })
-  );
+  const garbageModels =
+    rules?.debris === 'none' ? [] : kinds.map(createGarbageModel);
+  const collectibles: Collectible[] = [];
+  const placeDebris = (x: number, z: number, kind: number, id?: number) => {
+    const template = garbageModels[kind % garbageModels.length];
+    if (!template) return;
+    const root = new THREE.Group();
+    const position = { x, z };
+    root.position.set(x, 0, z);
+    root.add(template.model.clone());
+    scene.add(root);
+    collectibles.push({
+      id,
+      pickup: undefined,
+      root,
+      position,
+      home: { ...position },
+      radius: 0.42,
+      growth: template.growth,
+      absorbing: false,
+      elapsed: 0,
+      startPosition: new THREE.Vector3(),
+    });
+  };
+  if (!rules)
+    for (const { x, z, kind, id } of standardDebris)
+      placeDebris(x, z, kind, id);
   const clearGarbage = () => {
     for (const item of collectibles) scene.remove(item.root);
     for (const { model } of garbageModels) disposeSceneObject(model);
@@ -979,33 +1485,89 @@ export const createNeighborhood = (
   const obstacles = [...metro.obstacles];
   const movingHulls = [...metro.movingHulls];
   const roadSurfaces: THREE.Mesh[] = [];
+  const surfaceParts = metro.surfaceParts;
+  const instanceTransform = new THREE.Matrix4();
+  const collectSurfaceParts = (parts: readonly THREE.Object3D[]) =>
+    parts.flatMap((part) => {
+      if (!(part instanceof THREE.InstancedMesh))
+        return [new THREE.Box3().setFromObject(part)];
+      part.geometry.computeBoundingBox();
+      const bounds = part.geometry.boundingBox;
+      if (!bounds) return [];
+      return Array.from({ length: part.count }, (_, index) => {
+        part.getMatrixAt(index, instanceTransform);
+        instanceTransform.premultiply(part.matrixWorld);
+        return bounds.clone().applyMatrix4(instanceTransform);
+      });
+    });
   scene.updateMatrixWorld(true);
   scene.traverse((object) => {
-    if (object.name === 'Playable road' && object instanceof THREE.Mesh) roadSurfaces.push(object);
+    if (object.name === 'Playable road' && object instanceof THREE.Mesh)
+      roadSurfaces.push(object);
     if (object.name === 'Building collision hull') {
       const box = new THREE.Box3().setFromObject(object);
       obstacles.push(box);
-      if (object.parent instanceof THREE.Group && city.sites.some(site => site.root === object.parent)) {
+      const parts = facadeParts.get(object);
+      if (parts) surfaceParts.set(box, collectSurfaceParts(parts));
+      if (
+        object.parent instanceof THREE.Group &&
+        city.sites.some((site) => site.root === object.parent)
+      ) {
         movingHulls.push({ box, root: object.parent });
       }
     }
   });
   addCityContactShadows(scene, obstacles);
-  const scalable = movingHulls.map(({box, root}) => ({box, root, bottom: box.min.y, top: box.max.y}));
+  for (const { box, root } of metro.movingHulls) {
+    if (surfaceParts.has(box)) continue;
+    const facade = root.children.filter(
+      (part) =>
+        part instanceof THREE.Mesh && part.geometry instanceof THREE.BoxGeometry
+    );
+    surfaceParts.set(box, collectSurfaceParts(facade));
+  }
+  const protectedRoots = new Set(protectedSites.map(({ root }) => root));
+  const destructibleHulls = movingHulls
+    .filter(({ root }) => protectedRoots.has(root))
+    .map(({ box, root }) => ({
+      root,
+      box,
+      intact: box.clone(),
+      facade: surfaceParts.get(box) ?? [],
+      fragments: new Array<THREE.Box3>(),
+      revision: 0,
+    }));
   const harborBounds = new THREE.Box3().setFromObject(city.harborLand);
-  const waterBounds = city.waterSurfaces.map(surface => new THREE.Box3().setFromObject(surface));
-  const drawMap = createPredictionMap(mapCanvas, harborBounds, metro.groundBounds, waterBounds, obstacles);
-  const roads = roadSurfaces.map(mesh => ({ mesh, bounds: new THREE.Box3().setFromObject(mesh) }));
+  const waterBounds = city.waterSurfaces.map((surface) =>
+    new THREE.Box3().setFromObject(surface)
+  );
+  const drawMap = createPredictionMap(
+    mapCanvas,
+    harborBounds,
+    metro.groundBounds,
+    waterBounds,
+    obstacles
+  );
+  const roads = roadSurfaces.map((mesh) => ({
+    mesh,
+    bounds: new THREE.Box3().setFromObject(mesh),
+  }));
   const within = (bounds: THREE.Box3, x: number, z: number) =>
-    x >= bounds.min.x - 0.001 && x <= bounds.max.x + 0.001 &&
-    z >= bounds.min.z - 0.001 && z <= bounds.max.z + 0.001;
+    x >= bounds.min.x - 0.001 &&
+    x <= bounds.max.x + 0.001 &&
+    z >= bounds.min.z - 0.001 &&
+    z <= bounds.max.z + 0.001;
   const groundRay = new THREE.Raycaster();
   const down = new THREE.Vector3(0, -1, 0);
   const groundPoint = new THREE.Vector3();
   const roadHits: THREE.Intersection[] = [];
   const supportsGround = (x: number, z: number) => {
     if (within(metro.groundBounds, x, z)) return true;
-    if (within(harborBounds, x, z) && !waterBounds.some(bounds => within(bounds, x, z))) return true;
+    if (
+      within(harborBounds, x, z) &&
+      !waterBounds.some((bounds) => within(bounds, x, z))
+    )
+      return true;
     for (const { mesh, bounds } of roads) {
       if (!within(bounds, x, z)) continue;
       groundRay.set(groundPoint.set(x, 1, z), down);
@@ -1017,16 +1579,100 @@ export const createNeighborhood = (
     }
     return false;
   };
-  const motion = createGuardianMotion(hole.position, supportsGround, [
-    new THREE.Vector3(2, 0.15, -48), new THREE.Vector3(22, 0.15, -48),
-    new THREE.Vector3(2, 0.15, -18), new THREE.Vector3(22, 0.15, -18),
-    new THREE.Vector3(2, 0.15, -78), new THREE.Vector3(22, 0.15, -78),
-    new THREE.Vector3(44, 0.15, -23), new THREE.Vector3(66, 0.15, -23),
-    new THREE.Vector3(74, 0.15, -26),
-  ], obstacles);
+  const placeRoadDebris = (
+    route: readonly [number, number][],
+    variety: number
+  ) => {
+    const point = new THREE.Vector3();
+    for (const [index, [x, z]] of route.entries()) {
+      for (const [offset, [dx, dz]] of (
+        [
+          [-0.9, 0],
+          [0.9, 0.7],
+          [0, -1.25],
+        ] satisfies [number, number][]
+      ).entries()) {
+        point.set(x + dx, 0.42, z + dz);
+        if (
+          supportsGround(point.x, point.z) &&
+          !obstacles.some((hull) => hull.distanceToPoint(point) < 0.56)
+        )
+          placeDebris(point.x, point.z, variety + index + offset);
+      }
+    }
+  };
+  if (rules?.debris === 'city') placeRoadDebris(cleanersRoute, 0);
+  if (rules?.debris === 'events') placeRoadDebris(cleanersRoute.slice(0, 3), 3);
+  const cleanup =
+    rules?.debris === 'city'
+      ? {
+          total: collectibles.length,
+          points: collectibles.map((item) => item.home),
+        }
+      : undefined;
+  const motion = createGuardianMotion(
+    hole.position,
+    supportsGround,
+    [
+      new THREE.Vector3(2, 0.15, -48),
+      new THREE.Vector3(22, 0.15, -48),
+      new THREE.Vector3(2, 0.15, -18),
+      new THREE.Vector3(22, 0.15, -18),
+      new THREE.Vector3(2, 0.15, -78),
+      new THREE.Vector3(22, 0.15, -78),
+      new THREE.Vector3(44, 0.15, -23),
+      new THREE.Vector3(66, 0.15, -23),
+      new THREE.Vector3(74, 0.15, -26),
+    ],
+    obstacles
+  );
+  const pickupSites = [
+    new THREE.Vector3(-22, 0.9, -9),
+    new THREE.Vector3(4, 0.9, 2),
+    new THREE.Vector3(21, 0.9, -24),
+    new THREE.Vector3(-28, 0.9, -48),
+  ];
+  const clearPickupSite = (point: THREE.Vector3) =>
+    supportsGround(point.x, point.z) &&
+    !obstacles.some((hull) => hull.distanceToPoint(point) < 1.2);
+  for (const point of pickupSites) {
+    if (clearPickupSite(point)) continue;
+    const x = point.x;
+    const z = point.z;
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const radius = 2 + Math.floor(attempt / 8) * 2;
+      point.set(
+        x + Math.cos((attempt * Math.PI) / 4) * radius,
+        0.9,
+        z + Math.sin((attempt * Math.PI) / 4) * radius
+      );
+      if (clearPickupSite(point)) break;
+    }
+  }
+  const effects = createCityEffects(
+    scene,
+    pickupSites,
+    rules?.meteors?.capacity ?? (rules ? 0 : 3),
+    !rules
+  );
+  let cityTime = 0;
+  let duration = 0;
+  let currentRadius = mission.radius;
+  let massBonus = 0;
+  let predictedImpacts: ImpactForecast[] = [];
+  const looseDebris = new THREE.Vector3();
+  const navigationHeading = new THREE.Vector3(0, 0, -1);
   const visualNormal = new THREE.Vector3();
+  const visualContact = new THREE.Vector3();
   const visualPose = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
+  const wallHint = createWallHint(
+    wallHintMarker,
+    motion,
+    hole.position,
+    appearance.position,
+    camera
+  );
   let lastMode: MovementMode = motion.mode;
 
   const publishProgress = () => {
@@ -1035,17 +1681,50 @@ export const createNeighborhood = (
       mode: motion.mode,
       altitude: Math.round(hole.position.y),
       ...mission.progress(),
+      holeDiameter: currentRadius * 2,
+      duration: Math.floor(duration),
+      impactSeconds: predictedImpacts.length
+        ? Math.ceil(Math.min(...predictedImpacts.map((point) => point.seconds)))
+        : null,
+      boosts: effects.active(cityTime),
+      ...(cleanup && {
+        cleanup: {
+          total: cleanup.total,
+          percent: cleanupPercent(collectibles.length, cleanup.total),
+        },
+      }),
+      ...(rules?.buildingHealth && { buildings: defense.buildingHealth() }),
+      ...(rules?.randomEvents && { chaosEvent: chaosEvent?.title ?? null }),
     });
   };
   publishProgress();
 
   const keys = new Set<string>();
+  const gameKeys = new Set([
+    'ArrowUp',
+    'ArrowDown',
+    'ArrowLeft',
+    'ArrowRight',
+    'KeyE',
+    'KeyQ',
+    'ShiftLeft',
+    'ShiftRight',
+    'Space',
+  ]);
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   const aim = new THREE.Vector3();
   const input = new THREE.Vector3();
   const forward = new THREE.Vector3();
   const right = new THREE.Vector3();
+  const touchTarget = new THREE.Vector3();
+  const touchIntent = new THREE.Vector3();
+  let touchHeld = false;
+  let touchRetryUntil = 0;
+  const touchPoints = new Map<number, { x: number; y: number }>();
+  let pinching = false;
+  let pinchDistance = 0;
+  let trackpadScale: number | undefined;
   const dragThreshold = 5;
   let ended = false;
   let pointerId: number | null = null;
@@ -1053,15 +1732,14 @@ export const createNeighborhood = (
   let lastPointerY = 0;
   let pointerMode: 'pending' | 'orbit' | 'pan' | null = null;
   let touchLook = false;
-  let paused = false;
+  let paused = initiallyPaused;
+  let viewDirty = true;
   let detail = true;
   let gravityHeld = false;
   let frame = 0;
   let previousTime: number | undefined;
-  let cityTime = 0;
   let nextHud = 0;
   let nextPrediction = 0;
-  let predictedImpacts: Point[] = [];
   const orbit = createCityCamera(camera, hole.position);
 
   const resize = () => {
@@ -1071,44 +1749,101 @@ export const createNeighborhood = (
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     renderer.setSize(width, height, false);
+    viewDirty = true;
   };
   const resizeObserver = new ResizeObserver(resize);
   resizeObserver.observe(container);
   resize();
 
   const handleKeyDown = (event: KeyboardEvent) => {
-    const validKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyE', 'KeyQ'];
-    if (paused || ended || (event.target instanceof HTMLElement && event.target.closest('input, select, textarea'))) return;
-    if (event.code === 'Space' && event.target instanceof HTMLElement && event.target.closest('button')) return;
-    if (!validKeys.includes(event.code) && event.code !== 'ShiftLeft' && event.code !== 'ShiftRight' && event.code !== 'Space') return;
+    const code = event.key.startsWith('Arrow') ? event.key : event.code;
+    if (
+      paused ||
+      ended ||
+      (event.target instanceof HTMLElement &&
+        event.target.closest('input, select, textarea'))
+    )
+      return;
+    if (
+      event.code === 'Space' &&
+      event.target instanceof HTMLElement &&
+      event.target.closest('button')
+    )
+      return;
+    if (!gameKeys.has(code)) return;
     event.preventDefault();
+    if (keys.has(code)) return;
+    keys.add(code);
     audio.unlock();
-    keys.add(event.code);
   };
   const handleKeyUp = (event: KeyboardEvent) => {
-    keys.delete(event.code);
+    keys.delete(event.key.startsWith('Arrow') ? event.key : event.code);
   };
   const handleBlur = () => {
     keys.clear();
     gravityHeld = false;
     pointerId = null;
     pointerMode = null;
+    touchHeld = false;
+    touchRetryUntil = 0;
+    touchPoints.clear();
+    pinching = false;
+    pinchDistance = 0;
+    trackpadScale = undefined;
+    wallHint.hide();
     motion.stop();
   };
 
   const canvas = renderer.domElement;
-  const placeAt = (x: number, y: number) => {
+  const walkTargetAt = (x: number, y: number) => {
     const rect = canvas.getBoundingClientRect();
-    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return;
-    pointer.set(2 * (x - rect.left) / rect.width - 1, 1 - 2 * (y - rect.top) / rect.height);
+    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom)
+      return;
+    pointer.set(
+      (2 * (x - rect.left)) / rect.width - 1,
+      1 - (2 * (y - rect.top)) / rect.height
+    );
     raycaster.setFromCamera(pointer, camera);
     if (raycaster.ray.direction.y >= 0) return;
     const roadHit = raycaster.intersectObjects(roadSurfaces, false)[0];
-    const target = roadHit?.point ?? motion.pick(raycaster.ray, aim);
-    if (target) motion.go(target);
+    return roadHit?.point ?? motion.pick(raycaster.ray, aim);
+  };
+  const rememberTouchTarget = (target: THREE.Vector3 | undefined) => {
+    if (motion.pickHintWall(raycaster.ray, touchTarget)) return true;
+    if (!target) return false;
+    touchTarget.copy(target);
+    return true;
+  };
+  const getPinchDistance = () => {
+    const points = touchPoints.values();
+    const one = points.next().value;
+    const two = points.next().value;
+    return one && two
+      ? Math.max(1, Math.hypot(one.x - two.x, one.y - two.y))
+      : 0;
+  };
+  const zoomByScale = (scale: number) => {
+    if (Number.isFinite(scale) && scale > 0)
+      orbit.zoom(-1000 * Math.log(scale));
   };
   const handlePointerDown = (event: PointerEvent) => {
-    if (pointerId !== null || paused || ended || event.button < 0 || event.button > 2) return;
+    if (paused || ended || event.button < 0 || event.button > 2) return;
+    if (event.pointerType === 'touch') {
+      if (pointerId !== null && !touchPoints.size) return;
+      touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (touchPoints.size >= 2 || pinching) {
+        event.preventDefault();
+        pinching = true;
+        pinchDistance = getPinchDistance();
+        pointerId = null;
+        pointerMode = null;
+        touchHeld = false;
+        touchRetryUntil = 0;
+        canvas.setPointerCapture(event.pointerId);
+        return;
+      }
+    }
+    if (pointerId !== null || pinching) return;
     event.preventDefault();
     canvas.focus({ preventScroll: true });
     audio.unlock();
@@ -1116,17 +1851,36 @@ export const createNeighborhood = (
     lastPointerX = event.clientX;
     lastPointerY = event.clientY;
     if (event.button === 1) pointerMode = 'pan';
-    else if (event.button === 2 || (event.pointerType === 'touch' && touchLook)) pointerMode = 'orbit';
+    else if (event.button === 2 || (event.pointerType === 'touch' && touchLook))
+      pointerMode = 'orbit';
     else pointerMode = 'pending';
+    touchHeld = false;
+    if (event.pointerType === 'touch' && pointerMode === 'pending') {
+      const target = walkTargetAt(event.clientX, event.clientY);
+      touchHeld = rememberTouchTarget(target);
+    }
     canvas.setPointerCapture(event.pointerId);
   };
   const handlePointerMove = (event: PointerEvent) => {
+    const point = touchPoints.get(event.pointerId);
+    if (point) {
+      point.x = event.clientX;
+      point.y = event.clientY;
+      if (pinching) {
+        const distance = getPinchDistance();
+        if (distance && pinchDistance) zoomByScale(distance / pinchDistance);
+        pinchDistance = distance;
+        return;
+      }
+    }
     if (event.pointerId !== pointerId) return;
     const dx = event.clientX - lastPointerX;
     const dy = event.clientY - lastPointerY;
     if (pointerMode === 'pending') {
       if (Math.hypot(dx, dy) <= dragThreshold) return;
       pointerMode = 'orbit';
+      touchHeld = false;
+      touchRetryUntil = 0;
     }
     lastPointerX = event.clientX;
     lastPointerY = event.clientY;
@@ -1134,26 +1888,61 @@ export const createNeighborhood = (
     else if (pointerMode === 'orbit') orbit.rotate(dx, dy);
   };
   const endPointer = (event: PointerEvent) => {
+    if (touchPoints.delete(event.pointerId) && pinching) {
+      pinchDistance = getPinchDistance();
+      pinching = touchPoints.size > 0;
+      return;
+    }
     if (event.pointerId !== pointerId) return;
     if (
       event.type === 'pointerup' &&
       event.button === 0 &&
       pointerMode === 'pending' &&
-      Math.hypot(event.clientX - lastPointerX, event.clientY - lastPointerY) <= dragThreshold
+      Math.hypot(event.clientX - lastPointerX, event.clientY - lastPointerY) <=
+        dragThreshold
     ) {
-      placeAt(event.clientX, event.clientY);
+      const target = walkTargetAt(event.clientX, event.clientY);
+      if (event.pointerType === 'touch' && rememberTouchTarget(target))
+        touchRetryUntil = performance.now() / 1000 + 0.32;
+      const distance = target
+        ? raycaster.ray.origin.distanceTo(target)
+        : camera.far;
+      if (!motion.goToSurface(raycaster.ray, distance, surfaceParts) && target)
+        motion.go(target);
     }
     pointerId = null;
     pointerMode = null;
+    touchHeld = false;
   };
 
   const preventZoom = (event: Event) => event.preventDefault();
-  const handleWheel = (event: WheelEvent) => {
+  const handleTrackpadPinch = (event: Event) => {
+    if (event.type === 'gestureend') trackpadScale = undefined;
+    if (paused || ended) return;
     event.preventDefault();
-    if (paused || ended || event.ctrlKey) return;
-    const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1;
-    orbit.zoom(THREE.MathUtils.clamp(event.deltaY * units, -400, 400));
+    if (pinching || event.type === 'gestureend') return;
+    if (event.type === 'gesturestart') {
+      trackpadScale = 1;
+    } else if (
+      'scale' in event &&
+      typeof event.scale === 'number' &&
+      Number.isFinite(event.scale) &&
+      event.scale > 0
+    ) {
+      zoomByScale(event.scale / (trackpadScale ?? 1));
+      trackpadScale = event.scale;
+    }
   };
+  const handleWheel = (event: WheelEvent) => {
+    if (paused || ended) return;
+    const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1;
+    const delta = event.deltaY * units;
+    if (!delta) return;
+    event.preventDefault();
+    if (pinching || trackpadScale !== undefined) return;
+    orbit.zoom(THREE.MathUtils.clamp(delta, -400, 400));
+  };
+  const wheelArea = container.closest<HTMLElement>('.game-shell') ?? container;
   const handleContextMenu = (event: MouseEvent) => event.preventDefault();
 
   window.addEventListener('keydown', handleKeyDown);
@@ -1165,19 +1954,93 @@ export const createNeighborhood = (
   canvas.addEventListener('pointerup', endPointer);
   canvas.addEventListener('pointercancel', endPointer);
   canvas.addEventListener('lostpointercapture', endPointer);
-  for (const event of ['gesturestart', 'gesturechange', 'dblclick']) {
-    container.addEventListener(event, preventZoom, { passive: false });
-  }
-  canvas.addEventListener('wheel', handleWheel, { passive: false });
+  container.addEventListener('dblclick', preventZoom);
+  const pinchEvents = ['gesturestart', 'gesturechange', 'gestureend'];
+  for (const event of pinchEvents)
+    wheelArea.addEventListener(event, handleTrackpadPinch, { passive: false });
+  wheelArea.addEventListener('wheel', handleWheel, { passive: false });
   canvas.addEventListener('contextmenu', handleContextMenu);
 
+  const updateCityEnvironment = (delta: number) => {
+    const overviewFogOffset = Math.max(0, camera.position.y - 48);
+    fog.near = 90 + overviewFogOffset;
+    fog.far = 450 + overviewFogOffset;
+    const night = atmosphere.update(
+      cityTime,
+      camera,
+      hole.position,
+      detail,
+      phase
+    );
+    metro.update(cityTime, night, detail, camera.position, hole.position);
+    city.update(cityTime, night, hole.position, delta, detail);
+    coast.update(cityTime, night, detail, renderer.domElement.height, camera);
+  };
+
+  const renderView = () => {
+    const shakeAge = cityTime - shakeStarted;
+    if (detail && !reducedMotion.matches && shakeAge < 0.52) {
+      const amplitude = shakeStrength * (1 - shakeAge / 0.52) ** 2;
+      camera.translateX(Math.sin(shakeAge * 67) * amplitude);
+      camera.translateY(Math.sin(shakeAge * 81) * amplitude * 0.65);
+    }
+    renderer.render(scene, camera);
+  };
+
   const animate = (timestamp: number) => {
-    if (ended) return;
+    if (ended && !defense.impactSettling(cityTime)) return;
     frame = window.requestAnimationFrame(animate);
-    const elapsed = previousTime === undefined ? 0 : (timestamp - previousTime) / 1000;
-    const delta = Math.min(elapsed, 0.05);
+    const elapsed =
+      previousTime === undefined ? 0 : (timestamp - previousTime) / 1000;
+    const delta = Math.min(elapsed, rules ? 0.1 : 0.05);
     previousTime = timestamp;
-    if (paused) return;
+    if (paused) {
+      if (viewDirty) {
+        updateCityEnvironment(0);
+        renderer.render(scene, camera);
+        viewDirty = false;
+      }
+      return;
+    }
+    if (ended) {
+      cityTime += delta;
+      defense.updateVisuals(delta, cityTime, detail);
+      orbit.update(delta);
+      defense.meteorPresence(camera.position, cityTime, detail);
+      renderView();
+      return;
+    }
+    const clockDelta = rules
+      ? Math.min(elapsed, Math.max(0, rules.seconds - duration))
+      : elapsed;
+    duration += clockDelta;
+    if (rules?.randomEvents) {
+      const next = events[nextEvent];
+      if (next && duration >= next.at) {
+        chaosEvent = next.event;
+        nextEvent += 1;
+        eventEnds = next.at + 6.4;
+        defense.setChaosEvent(chaosEvent);
+        if (chaosEvent.debris) {
+          const closest = [...cleanersRoute].sort(
+            (a, b) =>
+              Math.hypot(a[0] - hole.position.x, a[1] - hole.position.z) -
+              Math.hypot(b[0] - hole.position.x, b[1] - hole.position.z)
+          );
+          const index = Math.floor(Math.random() * 5);
+          placeRoadDebris(
+            closest.slice(index, index + 3),
+            Math.floor(Math.random() * kinds.length)
+          );
+        }
+        onMessage(chaosEvent.title);
+        audio.play('warning');
+        visual.burst(0.72);
+      } else if (chaosEvent && duration >= eventEnds) {
+        chaosEvent = undefined;
+        defense.setChaosEvent(undefined);
+      }
+    }
     mission.advance(elapsed, delta);
     if (mission.phase !== phase) {
       phase = mission.phase;
@@ -1185,16 +2048,41 @@ export const createNeighborhood = (
       if (phase === 'WARNING') audio.play('warning');
       publishProgress();
     }
-    const remaining = mission.seconds;
-    if (remaining !== countdown && remaining > 0 &&
-      (phase === 'WARNING' || (phase === 'CLEANING' && remaining <= 10))) audio.play(phase === 'CLEANING' ? 'urgent' : 'countdown');
+    const remaining = rules
+      ? Math.ceil(rules.seconds - duration)
+      : mission.seconds;
+    if (
+      remaining !== countdown &&
+      remaining > 0 &&
+      (rules
+        ? remaining <= 5
+        : phase === 'WARNING' || (phase === 'CLEANING' && remaining <= 10))
+    )
+      audio.play(phase === 'CLEANING' ? 'urgent' : 'countdown');
     countdown = remaining;
-    const playerRadius = mission.radius;
     cityTime += delta;
+    effects.collect(hole.position, cityTime, (label) => {
+      if (label === 'Energy boost') defense.restoreEnergy(38);
+      onMessage(
+        label === 'Energy boost'
+          ? 'Gravity energy restored.'
+          : `${label} active.`
+      );
+      visual.burst(0.8);
+      audio.play('collect');
+    });
+    massBonus = Math.min(
+      massBonus + delta * 1.05,
+      Math.min(1, effects.remaining('Mass boost', cityTime) * 3) * 0.34
+    );
+    const magnet = effects.remaining('Magnet boost', cityTime) ? 1.35 : 1;
+    const playerRadius = (currentRadius = mission.radius + massBonus);
+    defense.setBoosts(magnet, effects.remaining('Score ×2', cityTime) ? 2 : 1);
     const time = cityTime * 1000;
 
     const along = Number(keys.has('ArrowUp')) - Number(keys.has('ArrowDown'));
-    const across = Number(keys.has('ArrowRight')) - Number(keys.has('ArrowLeft'));
+    const across =
+      Number(keys.has('ArrowRight')) - Number(keys.has('ArrowLeft'));
     orbit.getForward(forward);
     right.crossVectors(forward, up);
     input.copy(forward).multiplyScalar(along).addScaledVector(right, across);
@@ -1202,18 +2090,20 @@ export const createNeighborhood = (
 
     const movementDelta = Math.min(elapsed, 0.2);
     motion.update(movementDelta, input, along, across, playerRadius, right);
-    if (motion.mode !== lastMode || (detail && motion.velocity.lengthSq() > 18 && Math.floor(cityTime * 25) !== Math.floor((cityTime - delta) * 25))) {
-      defense.movementEffect(hole.position, motion.mode !== 'Flight', motion.mode !== lastMode);
+    if (
+      motion.mode !== lastMode ||
+      (detail &&
+        motion.velocity.lengthSq() > 18 &&
+        Math.floor(cityTime * 25) !== Math.floor((cityTime - delta) * 25))
+    ) {
+      defense.movementEffect(
+        hole.position,
+        motion.mode !== 'Flight',
+        motion.mode !== lastMode
+      );
       if (motion.mode === 'Wall' && lastMode !== 'Wall') visual.burst(0.43);
       lastMode = motion.mode;
     }
-    visualNormal.copy(motion.normal);
-    if (motion.mode === 'Flight') {
-      visualNormal.subVectors(camera.position, hole.position).normalize();
-      if (visualNormal.y < 0) visualNormal.negate();
-    }
-    visualPose.setFromUnitVectors(up, visualNormal);
-    hole.quaternion.slerp(visualPose, 1 - Math.exp(-delta * 15));
     let attracting = false;
 
     for (let index = collectibles.length - 1; index >= 0; index -= 1) {
@@ -1224,29 +2114,81 @@ export const createNeighborhood = (
         const progress = THREE.MathUtils.clamp(item.elapsed / 0.78, 0, 1);
         attracting = true;
         const pull = progress * progress * (1.4 - 0.4 * progress);
-        const angle = Math.atan2(item.startPosition.z, item.startPosition.x) + pull * Math.PI * 3.5;
-        const distance = Math.hypot(item.startPosition.x, item.startPosition.z) * (1 - pull);
+        const angle =
+          Math.atan2(item.startPosition.z, item.startPosition.x) +
+          pull * Math.PI * 3.5;
+        const distance =
+          Math.hypot(item.startPosition.x, item.startPosition.z) * (1 - pull);
         item.root.position.set(
           hole.position.x + Math.cos(angle) * distance,
-          hole.position.y + item.startPosition.y * (1 - pull) + Math.sin(Math.PI * progress) * 0.42,
-          hole.position.z + Math.sin(angle) * distance,
+          hole.position.y +
+            item.startPosition.y * (1 - pull) +
+            Math.sin(Math.PI * progress) * 0.42,
+          hole.position.z + Math.sin(angle) * distance
         );
         item.root.scale.setScalar(1 - pull);
         item.root.rotation.y += delta * (2 + progress * 13);
         item.root.rotation.z += delta * progress * 4;
         if (progress === 1) {
           if (mission.collect(item.growth)) {
-            defense.collect(hole.position);
+            if (item.id !== undefined && item.pickup)
+              scoreEvents.push({
+                kind: 'garbage',
+                id: item.id,
+                at: Math.round(duration * 1000),
+                ...item.pickup,
+              });
+            effects.score(
+              hole.position,
+              defense.collect(hole.position),
+              cityTime
+            );
             visual.burst(0.48);
             audio.play('collect');
           }
           scene.remove(item.root);
           collectibles.splice(index, 1);
+          cleanup?.points.splice(index, 1);
           publishProgress();
         }
         continue;
       }
 
+      const dx = hole.position.x - item.home.x;
+      const dz = hole.position.z - item.home.z;
+      const pull =
+        Math.max(0, 1 - Math.hypot(dx, hole.position.y, dz) / 9) * 0.19;
+      if (
+        pull ||
+        item.position.x !== item.home.x ||
+        item.position.z !== item.home.z
+      ) {
+        const ease = 1 - Math.exp(-delta * 7);
+        looseDebris.set(
+          THREE.MathUtils.lerp(item.position.x, item.home.x + dx * pull, ease),
+          0.3,
+          THREE.MathUtils.lerp(item.position.z, item.home.z + dz * pull, ease)
+        );
+        if (
+          supportsGround(looseDebris.x, looseDebris.z) &&
+          !obstacles.some((hull) => hull.distanceToPoint(looseDebris) < 0.32)
+        ) {
+          item.position.x = looseDebris.x;
+          item.position.z = looseDebris.z;
+          item.root.position.x = looseDebris.x;
+          item.root.position.z = looseDebris.z;
+          if (
+            !pull &&
+            Math.hypot(
+              item.position.x - item.home.x,
+              item.position.z - item.home.z
+            ) < 0.005
+          ) {
+            item.root.position.x = item.position.x = item.home.x;
+            item.root.position.z = item.position.z = item.home.z;
+          }
+        }
+      }
       item.root.rotation.y += delta * 1.4;
       item.root.position.y = Math.sin(time * 0.002 + item.position.x) * 0.08;
       const distance = Math.hypot(
@@ -1254,33 +2196,130 @@ export const createNeighborhood = (
         0.55 - hole.position.y,
         item.position.z - hole.position.z
       );
-      if (distance <= playerRadius * 1.42 + item.radius + 0.83) {
+      if (distance <= (playerRadius * 1.42 + item.radius + 0.83) * magnet) {
         item.absorbing = true;
+        if (item.id !== undefined)
+          item.pickup = {
+            x: hole.position.x,
+            y: hole.position.y,
+            z: hole.position.z,
+          };
         item.elapsed = 0;
         item.startPosition.copy(item.root.position).sub(hole.position);
       }
     }
 
-    const gravity = gravityHeld || keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('Space');
-    const strength = defense.update(delta, cityTime, hole.position, playerRadius, gravity, detail, onMessage, phase === 'RESCUE');
+    const gravity =
+      gravityHeld ||
+      keys.has('ShiftLeft') ||
+      keys.has('ShiftRight') ||
+      keys.has('Space');
+    const strength = defense.update(
+      delta,
+      cityTime,
+      hole.position,
+      playerRadius,
+      gravity,
+      detail,
+      onMessage,
+      phase === 'RESCUE',
+      clockDelta,
+      !!cleanup && collectibles.length === 0
+    );
     let changedHull = false;
-    for (const { box, root, bottom, top } of scalable) {
-      const height = top * root.scale.y;
-      if (box.max.y === height) continue;
-      box.min.y = bottom * root.scale.y;
-      box.max.y = height;
+    for (const hull of destructibleHulls) {
+      const damage = defense.structureDamage(hull.root);
+      const revision = damage?.revision ?? 0;
+      if (hull.revision === revision) continue;
+      hull.revision = revision;
+      hull.box.copy(hull.intact);
+      hull.fragments.forEach((fragment) => fragment.makeEmpty());
+      if (damage) {
+        const pieces = splitStructureBounds(hull.intact, damage.tiles);
+        if (pieces) {
+          hull.box.makeEmpty();
+          for (const [index, piece] of pieces.entries()) {
+            const fragment = hull.fragments[index];
+            if (fragment) fragment.copy(piece);
+            else if (!piece.isEmpty()) {
+              hull.fragments[index] = piece;
+              obstacles.push(piece);
+            }
+          }
+        } else {
+          surfaceParts.set(
+            hull.box,
+            hull.facade.flatMap(
+              (part) =>
+                splitStructureBounds(part, damage.tiles)?.filter(
+                  (piece) => !piece.isEmpty()
+                ) ?? [part]
+            )
+          );
+        }
+      } else {
+        surfaceParts.set(hull.box, hull.facade);
+      }
       changedHull = true;
     }
     if (changedHull) motion.reconcileBounds(playerRadius);
+    const surface = motion.surface;
+    visualNormal.copy(motion.normal);
+    if (motion.mode === 'Flight') {
+      visualNormal.subVectors(camera.position, hole.position).normalize();
+      if (visualNormal.y < 0) visualNormal.negate();
+    }
+    visualPose.setFromUnitVectors(up, visualNormal);
+    if (surface) {
+      positionGuardianVisual(
+        visualContact,
+        hole.position,
+        visualNormal,
+        playerRadius,
+        surface,
+        obstacles,
+        surfaceParts
+      );
+      appearance.position.subVectors(visualContact, hole.position);
+      appearance.quaternion.copy(visualPose);
+    } else {
+      appearance.position.set(0, 0, 0);
+      appearance.quaternion.slerp(visualPose, 1 - Math.exp(-delta * 15));
+    }
+    lens.position.y = surface ? 0.11 : 0.09;
     if (cityTime >= nextPrediction || defense.outcome !== 'active') {
       nextPrediction = cityTime + 0.1;
-      predictedImpacts = defense.predictedImpacts(hole.position, playerRadius, gravity, delta);
+      predictedImpacts = defense.predictedImpacts(
+        hole.position,
+        playerRadius,
+        gravity,
+        delta
+      );
     }
-    drawMap(hole.position, predictedImpacts);
+    if (Math.hypot(motion.velocity.x, motion.velocity.z) > 0.25) {
+      navigationHeading.copy(motion.velocity).setY(0).normalize();
+    }
+    drawMap(
+      hole.position,
+      predictedImpacts,
+      navigationHeading,
+      cleanup?.points
+    );
+    effects.update(cityTime, predictedImpacts);
     mission.finish(defense.outcome);
     audio.update(mission.phase);
     if (defense.outcome !== 'active') audio.play(defense.outcome);
-    visual.update(delta, cityTime, playerRadius, Math.max(strength, attracting ? 0.44 : 0), motion.mode === 'Flight', detail, motion.mode === 'Wall', motion.velocity.length());
+    visual.update(
+      delta,
+      cityTime,
+      playerRadius,
+      Math.max(strength, attracting ? 0.44 : 0),
+      motion.mode === 'Flight',
+      detail,
+      motion.mode === 'Wall',
+      motion.velocity.length(),
+      !!surface
+    );
     lens.visible = detail && strength > 0.65;
     ended = defense.outcome !== 'active';
     if (ended || cityTime >= nextHud) {
@@ -1288,45 +2327,82 @@ export const createNeighborhood = (
       publishProgress();
     }
     orbit.update(movementDelta);
-    const overviewFogOffset = Math.max(0, camera.position.y - 48);
     // Keep the depth buffer precise enough for close facade layers in the overhead view.
     const nearPlane = Math.max(0.25, (camera.position.y - 65) * 0.018);
     if (Math.abs(camera.near - nearPlane) > 0.05) {
       camera.near = nearPlane;
       camera.updateProjectionMatrix();
     }
-    fog.near = 90 + overviewFogOffset;
-    fog.far = 450 + overviewFogOffset;
-    const night = atmosphere.update(cityTime, camera, hole.position, detail, phase);
-    metro.update(cityTime, night, detail, camera.position);
-    city.update(cityTime, night);
-    renderer.render(scene, camera);
+    if (ended) wallHint.hide();
+    else {
+      const now = timestamp / 1000;
+      const usingTouch =
+        !along && !across && !input.y && (touchHeld || now < touchRetryUntil);
+      const intent = usingTouch
+        ? touchIntent.subVectors(touchTarget, hole.position).setY(0)
+        : along || across
+          ? input
+          : undefined;
+      orbit.getForward(forward);
+      right.crossVectors(forward, up);
+      wallHint.update(
+        now,
+        movementDelta,
+        intent,
+        along,
+        usingTouch,
+        forward,
+        right
+      );
+    }
+    updateCityEnvironment(delta);
+    const flight = defense.meteorPresence(camera.position, cityTime, detail);
+    audio.meteorFlight(ended ? 0 : flight);
+    renderView();
+    viewDirty = false;
   };
   frame = window.requestAnimationFrame(animate);
 
   return {
+    standardResult: () => ({
+      duration: Math.round(duration * 1000),
+      rescue: defense.rescueTime(),
+      outcome: defense.outcome,
+      events: scoreEvents,
+    }),
+    followWallHint: wallHint.follow,
     resetCamera: orbit.reset,
     overviewCamera: orbit.overview,
     zoomCamera: orbit.zoom,
-    setTouchLook(enabled: boolean) { touchLook = enabled; },
-    setGravity(active: boolean) { if (active) audio.unlock(); gravityHeld = active; },
-    setAudio(settings: AudioSettings) { audio.configure(settings); },
+    setTouchLook(enabled: boolean) {
+      touchLook = enabled;
+    },
+    setGravity(active: boolean) {
+      if (active) audio.unlock();
+      gravityHeld = active;
+    },
+    setAudio(settings: AudioSettings) {
+      audio.configure(settings);
+    },
     setPaused(active: boolean) {
+      if (paused && !active) previousTime = undefined;
       paused = active;
       if (active) audio.pause();
       handleBlur();
-
     },
     setCameraSensitivity: orbit.setSensitivity,
     setDetail(enabled: boolean) {
       detail = enabled;
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, enabled ? 1.5 : 1));
+      renderer.setPixelRatio(
+        Math.min(window.devicePixelRatio, enabled ? 1.5 : 1)
+      );
       renderer.shadowMap.enabled = enabled;
       renderer.transmissionResolutionScale = enabled ? 0.5 : 1;
       resize();
     },
     dispose() {
       window.cancelAnimationFrame(frame);
+      wallHint.hide();
       resizeObserver.disconnect();
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
@@ -1337,13 +2413,16 @@ export const createNeighborhood = (
       canvas.removeEventListener('pointerup', endPointer);
       canvas.removeEventListener('pointercancel', endPointer);
       canvas.removeEventListener('lostpointercapture', endPointer);
-      for (const event of ['gesturestart', 'gesturechange', 'dblclick']) {
-        container.removeEventListener(event, preventZoom);
-      }
-      canvas.removeEventListener('wheel', handleWheel);
+      container.removeEventListener('dblclick', preventZoom);
+      for (const event of pinchEvents)
+        wheelArea.removeEventListener(event, handleTrackpadPinch);
+      wheelArea.removeEventListener('wheel', handleWheel);
       canvas.removeEventListener('contextmenu', handleContextMenu);
       clearGarbage();
+      defense.disposeDestruction();
+      effects.dispose();
       disposeSceneObject(scene);
+      coast.dispose();
       city.dispose();
       atmosphere.dispose();
       metro.dispose();

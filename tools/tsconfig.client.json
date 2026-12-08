@@ -4,6 +4,7 @@
     "outDir": "../dist/types/client",
     "tsBuildInfoFile": "../dist/types/client/tsconfig.tsbuildinfo",
     "customConditions": ["browser"],
+    "rewriteRelativeImportExtensions": true,
     "rootDir": "../src/client"
   },
   "include": ["../src/client/**/*"],

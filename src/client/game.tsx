@@ -1,17 +1,53 @@
 import './index.css';
 
-import { StrictMode, useEffect, useRef, useState } from 'react';
+import { StrictMode, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { DEFAULT_AUDIO, type AudioSettings } from './missionAudio';
 import { CLEANUP_SECONDS, START_RADIUS } from './mission';
 import type { createNeighborhood, NeighborhoodProgress } from './neighborhood';
+import { GameModeMenu } from './gameModeMenu';
+import { extraMode, type GameMode } from './gameModes';
+import {
+  MountainJourney,
+  PersonalBestCelebration,
+} from './achievementJourney';
+import { standardScore } from '../shared/standardGame';
+import { JOURNEY_MILESTONES } from '../shared/journey';
+import type { RunEvidence, StandardLeaderboard } from '../shared/player';
+import { StandardRankings } from './standardLeaderboard';
+import {
+  loadLeaderboard,
+  PlayerRequestError,
+  profileRequest,
+  redditGame,
+  registerPlayer,
+  saveStandard,
+  signInToReddit,
+  startStandard,
+  usePlayerData,
+} from './playerData';
+import {
+  readLocalName,
+  readLocalJourney,
+  readLocalScore,
+  readScores,
+  rememberLocalName,
+  saveScore,
+  completeLocalMission,
+} from './leaderboard';
+
+const SURFACE_LABELS = {
+  Ground: 'Street level',
+  Wall: 'Wall',
+  Roof: 'Rooftop',
+  Flight: 'Airborne',
+};
 
 const INITIAL_PROGRESS: NeighborhoodProgress = {
   itemsEaten: 0,
   phase: 'CLEANING',
   phaseSeconds: CLEANUP_SECONDS,
   level: 1,
-  levelName: 'Tiny',
   growthPercent: 0,
   holeDiameter: START_RADIUS * 2,
   totalBuildings: 0,
@@ -21,24 +57,75 @@ const INITIAL_PROGRESS: NeighborhoodProgress = {
   score: 0,
   energy: 100,
   seconds: 180,
-  disaster: 'Meteor shower',
+  disaster: 'City Defense',
   cargo: 0,
   mode: 'Ground',
   altitude: 0,
+  duration: 0,
+  boosts: [],
+  impactSeconds: null,
   intercepted: 0,
   destroyed: 0,
   incoming: 0,
   outcome: 'active',
 };
 
+const formatTime = (seconds: number) =>
+  `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+
 export const App = () => {
   const sceneHost = useRef<HTMLDivElement>(null);
   const mapCanvas = useRef<HTMLCanvasElement>(null);
+  const wallHintMarker = useRef<HTMLDivElement>(null);
   const controls = useRef<ReturnType<typeof createNeighborhood> | null>(null);
+  const [selectedMode, setSelectedMode] = useState<GameMode>('standard');
+  const [showModes, setShowModes] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [localName, setLocalName] = useState(() =>
+    redditGame ? '' : readLocalName()
+  );
+  const [name, setName] = useState(localName);
+  const [nameError, setNameError] = useState(false);
+  const [runId, setRunId] = useState<string | null>(null);
+  const [scores, setScores] = useState(() => (redditGame ? [] : readScores()));
+  const { player, setPlayer } = usePlayerData();
+  const registered = player.kind === 'registered' ? player.profile : undefined;
+  const askName =
+    player.kind === 'new' || (player.kind === 'standalone' && !localName);
+  const returningName = registered?.playerName || localName;
+  const [starting, setStarting] = useState(false);
+  const startPending = useRef(false);
+  const [startError, setStartError] = useState('');
+  const [board, setBoard] = useState<StandardLeaderboard>();
+  const [saveFeedback, setSaveFeedback] = useState('');
+  const [canRetrySave, setCanRetrySave] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [rankedSession, setRankedSession] = useState<string | null>(null);
+  const evidence = useRef<{ sessionId: string; result: RunEvidence } | null>(
+    null
+  );
+  const resultGeneration = useRef(0);
+
+  const [shareStatus, setShareStatus] = useState('');
+  const [copyText, setCopyText] = useState('');
+  const [personalBest, setPersonalBest] = useState<{
+    previousScore: number;
+    newScore: number;
+  } | null>(null);
+  const [journeyOpen, setJourneyOpen] = useState(false);
+  const [newlyUnlockedMilestones, setNewlyUnlockedMilestones] = useState<
+    number[]
+  >([]);
+  const resultSaved = useRef<string | null>(null);
   const [sceneError, setSceneError] = useState(false);
   const [sceneReady, setSceneReady] = useState(false);
+  const [showZoomTip, setShowZoomTip] = useState(true);
   const [progress, setProgress] = useState(INITIAL_PROGRESS);
+  const previousScore =
+    registered ??
+    (!redditGame && (!runId || progress.outcome !== 'active')
+      ? readLocalScore(localName || name)
+      : undefined);
   const [toast, setToast] = useState<{
     message: string;
     sizeWarning: boolean;
@@ -58,22 +145,133 @@ export const App = () => {
     setAudio(settings);
   };
   const toastTimer = useRef<number | null>(null);
+  const rules = extraMode(selectedMode);
+  const cleaning = rules?.debris === 'city';
+
+  const saveRankedResult = async (request: {
+    sessionId: string;
+    result: RunEvidence;
+  }) => {
+    const generation = resultGeneration.current;
+    setSaving(true);
+    setCanRetrySave(false);
+    setSaveFeedback('Saving your score…');
+    let saved = false;
+    try {
+      const savedResult = await saveStandard(
+        request.sessionId,
+        request.result
+      );
+      setPlayer({ kind: 'registered', profile: savedResult.profile });
+      setNewlyUnlockedMilestones(savedResult.newlyUnlockedMilestones);
+      setJourneyOpen(!savedResult.personalBest);
+      if (savedResult.personalBest)
+        setPersonalBest({
+          previousScore: savedResult.previousBest,
+          newScore: savedResult.score.finalScore,
+        });
+      saved = true;
+    } catch (error) {
+      if (error instanceof PlayerRequestError && error.code === 'duplicate') {
+        saved = true;
+        void profileRequest()
+          .then((identity) => {
+            if (identity.kind === 'registered') setPlayer(identity);
+          })
+          .catch(() => {});
+      } else if (resultGeneration.current === generation) {
+        setSaveFeedback(
+          error instanceof PlayerRequestError
+            ? error.message
+            : 'Could not save your score.'
+        );
+        setCanRetrySave(
+          !(error instanceof PlayerRequestError) ||
+            ['busy', 'unavailable'].includes(error.code)
+        );
+      }
+    } finally {
+      if (resultGeneration.current === generation) setSaving(false);
+    }
+    if (!saved || resultGeneration.current !== generation) return;
+    setSaveFeedback('Score saved.');
+    try {
+      const leaderboard = await loadLeaderboard();
+      if (resultGeneration.current === generation) setBoard(leaderboard);
+    } catch {
+      if (resultGeneration.current === generation)
+        setSaveFeedback('Score saved. Rankings are temporarily unavailable.');
+    }
+  };
+
+  const syncProgress = useEffectEvent((progress: NeighborhoodProgress) => {
+    setProgress(progress);
+    if (
+      !runId ||
+      selectedMode !== 'standard' ||
+      progress.outcome === 'active' ||
+      resultSaved.current === runId
+    )
+      return;
+    resultSaved.current = runId;
+    if (!redditGame) {
+      const previousBest = readLocalScore(name)?.bestScore ?? 0;
+      setScores(
+        saveScore({
+          id: runId,
+          name,
+          score: progress.score,
+          duration: progress.duration,
+        })
+      );
+      const advanced = completeLocalMission();
+      setNewlyUnlockedMilestones(advanced.newlyUnlocked);
+      setJourneyOpen(progress.score <= previousBest);
+      if (progress.score > previousBest)
+        setPersonalBest({
+          previousScore: previousBest,
+          newScore: progress.score,
+        });
+      return;
+    }
+    const sessionId = rankedSession;
+    const result = controls.current?.standardResult();
+    if (sessionId && result) {
+      const payload = { sessionId, result };
+      evidence.current = payload;
+      void saveRankedResult(payload);
+    }
+  });
+
+  useEffect(() => {
+    if (!runId || !sceneReady || !showZoomTip || panel) return;
+    const timer = window.setTimeout(() => setShowZoomTip(false), 10000);
+    return () => window.clearTimeout(timer);
+  }, [panel, runId, sceneReady, showZoomTip]);
 
   useEffect(() => {
     let disposed = false;
     void import('./neighborhood')
       .then(({ createNeighborhood: startNeighborhood }) => {
-        if (disposed || !sceneHost.current || !mapCanvas.current) return;
+        if (
+          disposed ||
+          !sceneHost.current ||
+          !mapCanvas.current ||
+          !wallHintMarker.current
+        )
+          return;
         controls.current = startNeighborhood(
           sceneHost.current,
-          setProgress,
+          (snapshot) => syncProgress(snapshot),
           (message, kind) => {
             setToast({ message, sizeWarning: kind === 'size-warning' });
             if (toastTimer.current !== null)
               window.clearTimeout(toastTimer.current);
             toastTimer.current = window.setTimeout(() => setToast(null), 2800);
           },
-          mapCanvas.current
+          mapCanvas.current,
+          wallHintMarker.current,
+          { initiallyPaused: true, gameMode: selectedMode }
         );
         controls.current.setDetail(detailedRef.current);
         controls.current.setAudio(audioRef.current);
@@ -92,7 +290,11 @@ export const App = () => {
       controls.current = null;
       if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
     };
-  }, [attempt]);
+  }, [attempt, selectedMode]);
+
+  useEffect(() => {
+    if (runId && sceneReady) controls.current?.setPaused(false);
+  }, [runId, sceneReady]);
 
   const closePanel = () => {
     controls.current?.setPaused(false);
@@ -102,6 +304,7 @@ export const App = () => {
     const onEscape = (event: KeyboardEvent) => {
       if (
         event.code !== 'Escape' ||
+        !runId ||
         !controls.current ||
         event.repeat ||
         progress.outcome !== 'active'
@@ -116,7 +319,7 @@ export const App = () => {
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [panel, progress.outcome]);
+  }, [panel, progress.outcome, runId]);
 
   const openPanel = (name: 'pause' | 'settings') => {
     controls.current?.setPaused(true);
@@ -128,55 +331,388 @@ export const App = () => {
     setFieldActive(enabled);
   };
 
-  const growing = progress.phase === 'CLEANING';
-  const warning = progress.phase === 'WARNING';
-  const clock = `${Math.floor(progress.seconds / 60)}:${String(progress.seconds % 60).padStart(2, '0')}`;
-  const retry = () => {
+  const shareScore = async () => {
+    const text = `${name.trim()} scored ${progress.score.toLocaleString()} in Gravity Guardian: Harbor District. ${progress.saved} buildings secured, ${progress.intercepted} asteroids intercepted.`;
+    setCopyText('');
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'Gravity Guardian', text });
+        setShareStatus('Score shared.');
+        return;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError')
+          return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setShareStatus('Score copied.');
+    } catch {
+      setCopyText(text);
+      setShareStatus('Select and copy your score.');
+    }
+  };
+
+  const shareJourney = async () => {
+    const journey = registered?.journey ?? readLocalJourney();
+    const milestone = JOURNEY_MILESTONES.filter(({ day }) =>
+      journey.unlockedMilestones.includes(day)
+    ).at(-1);
+    const text = [
+      'GRAVITY GUARDIAN · Sakura Mountain Journey',
+      `${name || 'Mountain traveler'} · Mountain level ${journey.unlockedCheckpoints}`,
+      `Current streak: ${journey.currentStreak} days`,
+      `Best score: ${(registered?.bestScore ?? readLocalScore(name)?.bestScore ?? 0).toLocaleString()}`,
+      `Latest milestone: ${milestone?.title ?? 'First Steps ahead'}`,
+    ].join('\n');
+    const canvas = document.createElement('canvas');
+    canvas.width = 1200;
+    canvas.height = 630;
+    const context = canvas.getContext('2d');
+    if (context) {
+      const sky = context.createLinearGradient(0, 0, 0, 630);
+      sky.addColorStop(0, '#f3b879');
+      sky.addColorStop(0.52, '#76a99b');
+      sky.addColorStop(1, '#193d3b');
+      context.fillStyle = sky;
+      context.fillRect(0, 0, 1200, 630);
+      context.fillStyle = '#ffe5a0';
+      context.beginPath();
+      context.arc(970, 130, 72, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = '#d5e0dc';
+      context.beginPath();
+      context.moveTo(420, 400);
+      context.lineTo(630, 110);
+      context.lineTo(855, 400);
+      context.closePath();
+      context.fill();
+      context.fillStyle = '#315e54';
+      context.fillRect(0, 400, 1200, 230);
+      context.fillStyle = '#fff5e8';
+      context.font = '700 28px system-ui, sans-serif';
+      context.fillText('GRAVITY GUARDIAN', 72, 78);
+      context.font = '500 58px Georgia, serif';
+      context.fillText('SAKURA MOUNTAIN JOURNEY', 72, 166);
+      context.font = '600 38px system-ui, sans-serif';
+      context.fillText(name || 'Mountain traveler', 72, 278);
+      context.font = '28px system-ui, sans-serif';
+      context.fillText(
+        `Mountain level ${journey.unlockedCheckpoints}  ·  ${journey.currentStreak}-day streak`,
+        72,
+        340
+      );
+      context.fillText(
+        `Best score ${(registered?.bestScore ?? readLocalScore(name)?.bestScore ?? 0).toLocaleString()}`,
+        72,
+        458
+      );
+      context.fillText(
+        `Latest milestone: ${milestone?.title ?? 'First Steps ahead'}`,
+        72,
+        512
+      );
+    }
+
+    setShareStatus('');
+    setCopyText('');
+    try {
+      const blob = context
+        ? await new Promise<Blob | null>((resolve) =>
+            canvas.toBlob(resolve, 'image/png')
+          )
+        : null;
+      const file = blob
+        ? new File([blob], 'gravity-guardian-achievement.png', {
+            type: 'image/png',
+          })
+        : undefined;
+      if (
+        file &&
+        navigator.share &&
+        navigator.canShare?.({ files: [file] })
+      ) {
+        await navigator.share({
+          title: 'Gravity Guardian achievement',
+          text,
+          files: [file],
+        });
+        setShareStatus('Achievement card shared.');
+        return;
+      }
+      await navigator.clipboard.writeText(text);
+      setShareStatus('Achievement details copied.');
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      try {
+        await navigator.clipboard.writeText(text);
+        setShareStatus('Achievement details copied.');
+      } catch {
+        setCopyText(text);
+        setShareStatus('Select and copy your achievement details.');
+      }
+    }
+  };
+
+  const startMission = async (mode = selectedMode, withoutSaving = false) => {
+    if (startPending.current || player.kind === 'loading') return;
+    let playerName = registered?.playerName ?? (localName || name.trim());
+    if (!playerName && askName && !withoutSaving) {
+      setNameError(true);
+      return;
+    }
+    startPending.current = true;
+    setStarting(true);
+    setNameError(false);
+    setStartError('');
+    let sessionId = null;
+    try {
+      if (player.kind === 'new' && !withoutSaving) {
+        const profile = await registerPlayer(playerName);
+        playerName = profile.playerName;
+        setPlayer({ kind: 'registered', profile });
+      }
+      if (
+        mode === 'standard' &&
+        (player.kind === 'registered' || player.kind === 'new') &&
+        !withoutSaving
+      )
+        sessionId = (await startStandard()).sessionId;
+      setRankedSession(sessionId);
+      if (!redditGame && playerName) {
+        rememberLocalName(playerName);
+        setLocalName(playerName);
+      }
+      setName(playerName || 'Guest');
+      setPersonalBest(null);
+      setJourneyOpen(false);
+      setNewlyUnlockedMilestones([]);
+      setRunId(
+        globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+      );
+    } catch (error) {
+      if (error instanceof PlayerRequestError && error.code === 'name')
+        setNameError(true);
+      else
+        setStartError(
+          error instanceof PlayerRequestError
+            ? error.message
+            : 'Saving is unavailable.'
+        );
+    } finally {
+      startPending.current = false;
+      setStarting(false);
+    }
+  };
+  const breakdown = standardScore(progress.itemsEaten, progress.intercepted);
+  const growing = !rules && progress.phase === 'CLEANING';
+  const warning = !rules && progress.phase === 'WARNING';
+  const clock = formatTime(progress.seconds);
+  const timeLeft =
+    growing || warning ? progress.phaseSeconds : progress.seconds;
+  const standing = progress.totalBuildings - progress.destroyed;
+  const resetRun = () => {
+    resultGeneration.current++;
+    evidence.current = null;
+    setBoard(undefined);
+    setSaveFeedback('');
+    setCanRetrySave(false);
+    setSaving(false);
     setSceneError(false);
     setSceneReady(false);
+    setShowZoomTip(true);
     setProgress(INITIAL_PROGRESS);
     setPanel(null);
     setToast(null);
     setTouchLook(false);
     setFieldActive(false);
+    setShareStatus('');
+    setCopyText('');
     setAttempt((value) => value + 1);
+  };
+  const retry = () => {
+    setRunId(null);
+    resetRun();
+    void startMission();
+  };
+  const returnToMenu = (chooseMode: boolean) => {
+    setRunId(null);
+    setShowModes(chooseMode);
+    setSelectedMode('standard');
+    resetRun();
+  };
+  const playMode = (mode: GameMode) => {
+    if (mode !== selectedMode) {
+      setSelectedMode(mode);
+      resetRun();
+    }
+    setShowModes(false);
+    if (!askName || name.trim()) void startMission(mode);
   };
 
   return (
-    <main className="game-shell">
-      <div className="scene-host" ref={sceneHost}>
-        {!sceneReady && (
+    <main className="game-shell" data-embedded={window.parent !== window}>
+      {!runId && !showModes && (
+        <div className="pause-overlay mission-start-overlay">
+          <form
+            className="pause-panel hud-glass mission-start"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void startMission();
+            }}
+          >
+            <h1>Gravity Guardian</h1>
+            {rules ? (
+              <p>
+                <strong>{rules.title}</strong>. {rules.objective}
+              </p>
+            ) : (
+              <p>
+                Absorb debris, build mass, and defend Harbor District from
+                incoming asteroids.
+              </p>
+            )}
+            {askName && (
+              <>
+                <label htmlFor="player-name">Player name</label>
+                <input
+                  id="player-name"
+                  autoFocus
+                  maxLength={24}
+                  value={name}
+                  aria-invalid={nameError}
+                  aria-describedby={nameError ? 'name-error' : undefined}
+                  onChange={(event) => setName(event.target.value)}
+                />
+                {nameError && (
+                  <p id="name-error" role="alert">
+                    Enter a player name to start.
+                  </p>
+                )}
+              </>
+            )}
+            {returningName && <p>Welcome back, {returningName}.</p>}
+            {previousScore && (
+              <p>
+                Standard best {previousScore.bestScore.toLocaleString()}
+                {previousScore.latestScore !== null &&
+                  (!registered || registered.totalGamesPlayed > 0) &&
+                  ` · Last score ${previousScore.latestScore.toLocaleString()}`}
+              </p>
+            )}
+            {player.kind === 'loading' && (
+              <p role="status">Loading your player profile…</p>
+            )}
+            {player.kind === 'guest' && (
+              <p>Sign in to save scores and join the leaderboard.</p>
+            )}
+            {player.kind === 'offline' && (
+              <p>Saving is unavailable. You can still play.</p>
+            )}
+            {startError && <p role="alert">{startError}</p>}
+            <div className="result-actions">
+              <button
+                type="submit"
+                disabled={starting || player.kind === 'loading'}
+              >
+                {starting
+                  ? 'Starting…'
+                  : rules
+                    ? `Play ${rules.title}`
+                    : 'Start game'}
+              </button>
+              <button
+                type="button"
+                disabled={starting || player.kind === 'loading'}
+                className="mode-open"
+                onClick={() => setShowModes(true)}
+              >
+                Choose game mode
+              </button>
+              {!redditGame && localName && (
+                <button
+                  type="button"
+                  disabled={starting}
+                  onClick={() => {
+                    setLocalName('');
+                    setName('');
+                    setNameError(false);
+                  }}
+                >
+                  Change player
+                </button>
+              )}
+              {player.kind === 'guest' && (
+                <button type="button" onClick={signInToReddit}>
+                  Sign in to Reddit
+                </button>
+              )}
+              {startError && (
+                <button
+                  type="button"
+                  onClick={() => void startMission(selectedMode, true)}
+                >
+                  Play without saving
+                </button>
+              )}
+            </div>
+          </form>
+        </div>
+      )}
+      {showModes && (
+        <GameModeMenu
+          selected={selectedMode}
+          onPlay={playMode}
+          onClose={() => setShowModes(false)}
+        />
+      )}
+      <div className="scene-host" ref={sceneHost} inert={!runId}>
+        <div className="wall-hint" ref={wallHintMarker} data-visible="false">
+          <span className="wall-hint-arrow" aria-hidden="true" />
+          <span className="wall-hint-key" role="status" />
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Move to the clear spot"
+            onClick={() => controls.current?.followWallHint()}
+          >
+            Tap here
+          </button>
+        </div>
+        {runId && !sceneReady && (
           <div className="scene-loading" role="status">
             {sceneError
-              ? 'The city could not load. Please reload.'
-              : 'Building the city…'}
+              ? 'Harbor District could not load. Reload to try again.'
+              : 'Loading Harbor District…'}
           </div>
         )}
       </div>
-      <figure className="prediction-map hud-glass" hidden={!sceneReady}>
-        <figcaption>Impact map</figcaption>
+      <figure
+        className="prediction-map hud-glass"
+        hidden={!runId || !sceneReady}
+      >
+        <figcaption>{cleaning ? 'Cleanup map' : 'Impact map'}</figcaption>
         <canvas
           ref={mapCanvas}
           width={296}
           height={226}
           role="img"
-          aria-label="Top-down city map showing the player and predicted asteroid impacts"
+          aria-label={
+            cleaning
+              ? 'Map of your position and remaining debris'
+              : 'Map of your position, heading, and predicted asteroid impacts'
+          }
         />
         <ul aria-label="Map legend">
-          <li>Player</li>
-          <li>Impact</li>
+          <li>You</li>
+          <li data-debris={cleaning}>{cleaning ? 'Debris' : 'Impact'}</li>
         </ul>
       </figure>
-      {sceneReady && (
+      {runId && sceneReady && (
         <>
           <header className="city-heading">
-            <div className="city-mark" aria-hidden="true">
-              ◉
-            </div>
-            <div>
-              <p>Gravity Guardian</p>
-              <h1>Harbor District</h1>
-            </div>
+            <p>{name}</p>
+            <h1>Harbor District</h1>
           </header>
 
           <nav className="hud-actions" aria-label="Game controls">
@@ -186,82 +722,151 @@ export const App = () => {
 
           <section
             className="mission-panel hud-glass"
-            aria-label="City defense"
+            aria-label="Mission status"
           >
-            {growing ? (
-              <div
-                className="cleanup-clock"
-                data-urgent={progress.phaseSeconds <= 10}
-                data-critical={progress.phaseSeconds <= 5}
+            <div
+              className="mission-title"
+              data-urgent={!!(rules || growing || warning) && timeLeft <= 10}
+              data-critical={!!(rules || growing || warning) && timeLeft <= 5}
+            >
+              <strong>
+                {rules?.title ??
+                  (growing
+                    ? 'Debris sweep'
+                    : warning
+                      ? 'Incoming threat'
+                      : progress.disaster)}
+              </strong>
+              <span
+                aria-label={
+                  growing || warning
+                    ? `${progress.phaseSeconds} seconds left`
+                    : `${progress.seconds} seconds left in the mission`
+                }
               >
-                <strong>60 seconds to clean the city!</strong>
-                <span aria-label={`${progress.phaseSeconds} seconds remaining`}>
-                  {progress.phaseSeconds}
+                {growing || warning ? `${progress.phaseSeconds}s left` : clock}
+              </span>
+            </div>
+            <div className="score-row">
+              <span>Score</span>
+              <strong>{progress.score.toLocaleString()}</strong>
+            </div>
+            {progress.impactSeconds !== null && !growing && !warning && (
+              <div
+                className="impact-eta"
+                data-imminent={progress.impactSeconds <= 5}
+              >
+                <span>
+                  {progress.impactSeconds <= 5
+                    ? 'Impact imminent'
+                    : 'Next impact'}
                 </span>
-                <div className="cleanup-score">
-                  Score <strong>{progress.score.toLocaleString()}</strong>
-                </div>
-                <p>
-                  Eat the garbage. Grow stronger. Prepare to protect the Earth!
-                </p>
+                <strong>{progress.impactSeconds}s</strong>
               </div>
-            ) : warning ? (
-              <div className="mission-title">
-                <strong>Cleanup complete</strong>
-                <span aria-label="Cleanup time remaining">0s</span>
-              </div>
-            ) : (
-              <>
-                <div className="mission-title">
-                  <strong>{progress.disaster}</strong>
-                  <span aria-label={`${clock} remaining`}>{clock}</span>
+            )}
+            {progress.cleanup && (
+              <div className="mode-meter">
+                <div className="meter-label">
+                  <strong>Cleanup</strong>
+                  <span>{progress.cleanup.percent}%</span>
                 </div>
-                <dl className="mission-stats">
-                  <div>
-                    <dt>City health</dt>
-                    <dd>{progress.protection}%</dd>
-                  </div>
-                  <div>
-                    <dt>Saved</dt>
-                    <dd>{progress.saved}</dd>
-                  </div>
-                  <div>
-                    <dt>Score</dt>
-                    <dd>{progress.score.toLocaleString()}</dd>
-                  </div>
-                  <div>
-                    <dt>Absorbed</dt>
-                    <dd>{progress.intercepted}</dd>
-                  </div>
-                  <div>
-                    <dt>Destroyed</dt>
-                    <dd>{progress.destroyed}</dd>
-                  </div>
-                  <div>
-                    <dt>Buildings</dt>
-                    <dd>{progress.totalBuildings}</dd>
-                  </div>
-                  <div>
-                    <dt>Damaged</dt>
-                    <dd>{progress.damagedBuildings}</dd>
-                  </div>
-                </dl>
-              </>
+                <progress
+                  aria-label="Cleanup"
+                  value={progress.cleanup.percent}
+                  max={100}
+                />
+                <small>
+                  {progress.itemsEaten} / {progress.cleanup.total} collected
+                </small>
+              </div>
+            )}
+            {progress.chaosEvent && (
+              <p className="chaos-event">{progress.chaosEvent}</p>
+            )}
+            {progress.buildings && (
+              <ul
+                className="protected-sites"
+                aria-label="Protected building health"
+              >
+                {progress.buildings.map(({ name: site, health }) => (
+                  <li key={site} data-damaged={health < 100}>
+                    <div>
+                      <span>{site}</span>
+                      <strong>{health ? `${health}%` : 'Destroyed'}</strong>
+                    </div>
+                    <progress
+                      aria-label={`${site} health`}
+                      value={health}
+                      max={100}
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+            {!cleaning && !growing && !warning && (
+              <dl className="mission-stats">
+                <div>
+                  <dt>City status</dt>
+                  <dd>{progress.protection}%</dd>
+                </div>
+                <div>
+                  <dt
+                    aria-label={
+                      rules ? 'Buildings still standing' : 'Buildings secured'
+                    }
+                  >
+                    {rules ? 'Standing' : 'Secured'}
+                  </dt>
+                  <dd>{rules ? standing : progress.saved}</dd>
+                </div>
+                <div>
+                  <dt aria-label="Asteroids absorbed">Absorbed</dt>
+                  <dd>{progress.intercepted}</dd>
+                </div>
+                <div>
+                  <dt>Destroyed</dt>
+                  <dd>{progress.destroyed}</dd>
+                </div>
+                <div>
+                  <dt>Buildings</dt>
+                  <dd>{progress.totalBuildings}</dd>
+                </div>
+                <div>
+                  <dt>Damaged</dt>
+                  <dd>{progress.damagedBuildings}</dd>
+                </div>
+              </dl>
             )}
           </section>
 
           {warning && (
             <div className="impact-alert" role="alert">
               <div className="impact-card hud-glass">
-                <h2>Warning! Asteroids detected!</h2>
-                <p>The Earth is in danger!</p>
-                <strong>Get ready to defend the city!</strong>
-                <span>First asteroid in {progress.phaseSeconds}s</span>
+                <h2>Incoming Threat</h2>
+                <p>Intercept asteroids before they strike.</p>
+                <strong>First arrival in {progress.phaseSeconds}s</strong>
               </div>
             </div>
           )}
 
-          <section className="growth-panel hud-glass" aria-label="Singularity">
+          <section
+            className="growth-panel hud-glass"
+            aria-label="Black hole status"
+          >
+            <div className="player-location">
+              <strong>{SURFACE_LABELS[progress.mode]}</strong>
+              <span>{progress.altitude} m</span>
+            </div>
+            {progress.boosts.length > 0 && (
+              <ul className="active-boosts" aria-label="Active boosts">
+                {progress.boosts.map(({ label, seconds }) => (
+                  <li key={label}>
+                    <span>{label}</span>
+                    <strong>{seconds}s</strong>
+                  </li>
+                ))}
+              </ul>
+            )}
             <div className="meter-label">
               <strong>Gravity energy</strong>
               <span>{progress.energy}%</span>
@@ -273,40 +878,46 @@ export const App = () => {
               aria-label="Gravity energy"
             />
             <div className="meter-label">
-              <strong>
-                Level {progress.level} · {progress.levelName}
-              </strong>
-              <span>
-                {growing
-                  ? `${progress.growthPercent}%`
-                  : warning
-                    ? 'Preparing'
-                    : `${progress.growthPercent}%`}
-              </span>
+              <strong>Mass tier {progress.level}</strong>
+              <span>{progress.growthPercent}%</span>
             </div>
             <progress
               className="growth-meter"
               value={progress.growthPercent}
               max={100}
-              aria-label="Black hole growth"
+              aria-label="Mass tier progress"
             />
             <p>
-              {progress.holeDiameter.toFixed(1)} m diameter{' '}
-              <span aria-hidden="true">·</span> {progress.itemsEaten} collected
-              {!growing && ` · ${progress.cargo} salvage`}
+              <span>{progress.holeDiameter.toFixed(1)} m diameter</span>
+              {rules?.debris !== 'none' && (
+                <span>Debris {progress.itemsEaten}</span>
+              )}
+              {(rules ? rules.salvage : !growing) && (
+                <span>Salvage {progress.cargo}</span>
+              )}
             </p>
           </section>
 
-          <div className="flight-status hud-glass">
-            {progress.mode} · {progress.altitude} m
-          </div>
-          <div className="view-controls" aria-label="Camera and gravity">
-            <div className="camera-buttons">
+          <div className="view-controls" aria-label="Camera and gravity field">
+            <div
+              className="camera-buttons hud-glass"
+              role="group"
+              aria-label="Camera"
+            >
               <button
                 aria-label="Zoom in"
-                onClick={() => controls.current?.zoomCamera(-260)}
+                data-zoom-tip={showZoomTip && !panel}
+                onClick={() => {
+                  controls.current?.zoomCamera(-260);
+                  setShowZoomTip(false);
+                }}
               >
                 +
+                {showZoomTip && !panel && (
+                  <span className="zoom-tip" aria-hidden="true">
+                    Zoom in <span>↓</span>
+                  </span>
+                )}
               </button>
               <button
                 aria-label="Zoom out"
@@ -314,22 +925,29 @@ export const App = () => {
               >
                 −
               </button>
-              <button onClick={() => controls.current?.overviewCamera()}>
-                City view
+              <button
+                aria-label="City view"
+                onClick={() => controls.current?.overviewCamera()}
+              >
+                City
               </button>
-              <button onClick={() => controls.current?.resetCamera()}>
-                Center view
+              <button
+                aria-label="Reset view"
+                onClick={() => controls.current?.resetCamera()}
+              >
+                Reset
               </button>
             </div>
             <button
               className="touch-view"
+              aria-label="Toggle touch orbit mode"
               aria-pressed={touchLook}
               onClick={() => {
                 controls.current?.setTouchLook(!touchLook);
                 setTouchLook(!touchLook);
               }}
             >
-              {touchLook ? 'Drag to look' : 'Tap to place · drag to orbit'}
+              {touchLook ? 'Orbit mode' : 'Place mode'}
             </button>
             <button
               className="gravity-button"
@@ -352,15 +970,10 @@ export const App = () => {
                   holdField(false);
               }}
             >
-              Hold gravity
+              Hold gravity field
             </button>
           </div>
 
-          <p className="desktop-hint">
-            Click to place <span>·</span> <kbd>Arrow keys</kbd> to move{' '}
-            <span>·</span> <kbd>E / Q</kbd> for altitude <span>·</span>{' '}
-            Left-drag to orbit <span>·</span> Scroll to zoom
-          </p>
           {toast && (
             <div
               className="game-toast hud-glass"
@@ -376,54 +989,234 @@ export const App = () => {
               <section
                 className="pause-panel hud-glass"
                 role="dialog"
-                aria-modal="true"
+                aria-modal={!personalBest && !journeyOpen}
                 aria-labelledby="result-title"
               >
                 <h2 id="result-title">
-                  {progress.outcome === 'victory'
-                    ? 'Victory: City protected'
-                    : 'Game over: City lost'}
+                  {cleaning
+                    ? progress.outcome === 'victory'
+                      ? 'City cleaned'
+                      : 'Cleanup incomplete'
+                    : progress.outcome === 'victory'
+                      ? 'City secured'
+                      : 'City Defense failed'}
                 </h2>
-                <dl className="mission-stats result-stats">
-                  <div>
-                    <dt>Garbage collected</dt>
-                    <dd>{progress.itemsEaten}</dd>
-                  </div>
-                  <div>
-                    <dt>Final black hole size</dt>
-                    <dd>{progress.holeDiameter.toFixed(2)} m</dd>
-                  </div>
-                  <div>
-                    <dt>Final city health</dt>
-                    <dd>{progress.protection}%</dd>
-                  </div>
-                  <div>
-                    <dt>Buildings damaged</dt>
-                    <dd>{progress.damagedBuildings}</dd>
-                  </div>
-                  <div>
-                    <dt>Final score</dt>
-                    <dd>{progress.score.toLocaleString()}</dd>
-                  </div>
-                  <div>
-                    <dt>Asteroids absorbed</dt>
-                    <dd>{progress.intercepted}</dd>
-                  </div>
-                  <div>
-                    <dt>Buildings saved</dt>
-                    <dd>{progress.saved}</dd>
-                  </div>
-                  <div>
-                    <dt>Buildings destroyed</dt>
-                    <dd>{progress.destroyed}</dd>
-                  </div>
-                </dl>
-                <button autoFocus onClick={retry}>
-                  Retry
-                </button>
+                <p>{rules ? `${rules.title} · ${name}` : name}</p>
+                {rules ? (
+                  <dl className="mission-stats result-stats">
+                    <div>
+                      <dt>Final score</dt>
+                      <dd>{progress.score.toLocaleString()}</dd>
+                    </div>
+                    <div>
+                      <dt>Mission time</dt>
+                      <dd>{formatTime(progress.duration)}</dd>
+                    </div>
+                    {progress.cleanup && (
+                      <div>
+                        <dt>City cleanup</dt>
+                        <dd>{progress.cleanup.percent}%</dd>
+                      </div>
+                    )}
+                    {rules.debris !== 'none' && (
+                      <div>
+                        <dt>Debris collected</dt>
+                        <dd>{progress.itemsEaten}</dd>
+                      </div>
+                    )}
+                    {rules.meteors && (
+                      <>
+                        <div>
+                          <dt>Asteroids absorbed</dt>
+                          <dd>{progress.intercepted}</dd>
+                        </div>
+                        <div>
+                          <dt>Buildings still standing</dt>
+                          <dd>
+                            {standing} / {progress.totalBuildings}
+                          </dd>
+                        </div>
+                      </>
+                    )}
+                  </dl>
+                ) : (
+                  <>
+                    <dl className="mission-stats result-stats">
+                      <div>
+                        <dt>Debris absorbed</dt>
+                        <dd>{progress.itemsEaten}</dd>
+                      </div>
+                      <div>
+                        <dt>Final diameter</dt>
+                        <dd>{progress.holeDiameter.toFixed(2)} m</dd>
+                      </div>
+                      <div>
+                        <dt>City status</dt>
+                        <dd>{progress.protection}%</dd>
+                      </div>
+                      <div>
+                        <dt>Buildings damaged</dt>
+                        <dd>{progress.damagedBuildings}</dd>
+                      </div>
+                      <div>
+                        <dt>Final score</dt>
+                        <dd>{progress.score.toLocaleString()}</dd>
+                      </div>
+                      <div>
+                        <dt>Asteroids absorbed</dt>
+                        <dd>{progress.intercepted}</dd>
+                      </div>
+                      <div>
+                        <dt>Buildings secured</dt>
+                        <dd>{progress.saved}</dd>
+                      </div>
+                      <div>
+                        <dt>Garbage points</dt>
+                        <dd>{breakdown.garbageScore.toLocaleString()}</dd>
+                      </div>
+                      <div>
+                        <dt>Asteroid points</dt>
+                        <dd>{breakdown.asteroidScore.toLocaleString()}</dd>
+                      </div>
+                      {(!redditGame || registered) && (
+                        <div>
+                          <dt>Player best</dt>
+                          <dd>
+                            {(redditGame
+                              ? (registered?.bestScore ?? 0)
+                              : Math.max(
+                                  progress.score,
+                                  previousScore?.bestScore ?? 0
+                                )
+                            ).toLocaleString()}
+                          </dd>
+                        </div>
+                      )}
+                      <div>
+                        <dt>Mission time</dt>
+                        <dd>
+                          {Math.floor(progress.duration / 60)}:
+                          {String(progress.duration % 60).padStart(2, '0')}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Buildings destroyed</dt>
+                        <dd>{progress.destroyed}</dd>
+                      </div>
+                    </dl>
+                    {redditGame ? (
+                      <>
+                        {saveFeedback && <p role="status">{saveFeedback}</p>}
+                        {canRetrySave && (
+                          <button
+                            onClick={() => {
+                              if (evidence.current)
+                                void saveRankedResult(evidence.current);
+                            }}
+                          >
+                            Retry saving
+                          </button>
+                        )}
+                        {board && <StandardRankings board={board} />}
+                        {player.kind === 'guest' && (
+                          <button onClick={signInToReddit}>
+                            Sign in to save future scores
+                          </button>
+                        )}
+                        {!rankedSession && player.kind !== 'guest' && (
+                          <p>This run was played without saving.</p>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <h3>Local leaderboard</h3>
+                        <ol className="leaderboard">
+                          {scores.map((entry) => (
+                            <li
+                              className={
+                                entry.id === runId ? 'current-score' : undefined
+                              }
+                              key={entry.id}
+                            >
+                              <span>
+                                {entry.name}
+                                {entry.id === runId && ' (this run)'}
+                              </span>
+                              <strong>{entry.score.toLocaleString()}</strong>
+                            </li>
+                          ))}
+                        </ol>
+                      </>
+                    )}
+                  </>
+                )}
+                <div className="result-actions">
+                  <button autoFocus onClick={retry} disabled={saving}>
+                    Play Again
+                  </button>
+                  {selectedMode === 'standard' &&
+                    (player.kind === 'registered' ||
+                      player.kind === 'standalone') && (
+                      <button onClick={() => setJourneyOpen(true)}>
+                        Mountain Journey
+                      </button>
+                    )}
+                  {!rules && (
+                    <button onClick={() => void shareScore()}>
+                      Share score
+                    </button>
+                  )}
+                  <button onClick={() => returnToMenu(true)} disabled={saving}>
+                    Choose Another Mode
+                  </button>
+                  <button onClick={() => returnToMenu(false)} disabled={saving}>
+                    Return to Main Menu
+                  </button>
+                </div>
+                {shareStatus && <p role="status">{shareStatus}</p>}
+                {copyText && (
+                  <textarea
+                    aria-label="Score message"
+                    readOnly
+                    value={copyText}
+                  />
+                )}
               </section>
             </div>
           )}
+          {progress.outcome !== 'active' && personalBest && (
+            <PersonalBestCelebration
+              previousScore={personalBest.previousScore}
+              newScore={personalBest.newScore}
+              muted={audio.muted}
+              onToggleSound={() =>
+                applyAudio({ ...audio, muted: !audio.muted })
+              }
+              onContinue={() => {
+                setPersonalBest(null);
+                setJourneyOpen(true);
+              }}
+            />
+          )}
+          {progress.outcome !== 'active' &&
+            journeyOpen &&
+            selectedMode === 'standard' &&
+            (player.kind === 'registered' || player.kind === 'standalone') && (
+              <MountainJourney
+                journey={registered?.journey ?? readLocalJourney()}
+                playerName={name}
+                bestScore={
+                  registered?.bestScore ?? readLocalScore(name)?.bestScore ?? 0
+                }
+                newlyUnlockedMilestones={newlyUnlockedMilestones}
+                muted={audio.muted}
+                onToggleSound={() =>
+                  applyAudio({ ...audio, muted: !audio.muted })
+                }
+                onClose={() => setJourneyOpen(false)}
+                onShare={() => void shareJourney()}
+              />
+            )}
           {panel && progress.outcome === 'active' && (
             <div className="pause-overlay">
               <section
@@ -433,12 +1226,12 @@ export const App = () => {
                 aria-labelledby="pause-title"
               >
                 <h2 id="pause-title">
-                  {panel === 'pause' ? 'Game paused' : 'Settings'}
+                  {panel === 'pause' ? 'Mission paused' : 'Settings'}
                 </h2>
                 {panel === 'settings' ? (
                   <>
                     <label className="graphics-option">
-                      <span>High visual detail</span>
+                      <span>High graphics detail</span>
                       <input
                         type="checkbox"
                         checked={detailed}
@@ -486,7 +1279,9 @@ export const App = () => {
                     ).map((channel) => (
                       <label className="graphics-option" key={channel}>
                         <span>
-                          {channel === 'music' ? 'Music' : 'Sound effects'}
+                          {channel === 'music'
+                            ? 'Music volume'
+                            : 'Effects volume'}
                         </span>
                         <input
                           type="range"
@@ -503,17 +1298,48 @@ export const App = () => {
                         />
                       </label>
                     ))}
+                    <p className="keyboard-instructions">
+                      <strong>Keyboard</strong>
+                      <br />
+                      Arrows to move or climb, E and Q for altitude, and Shift
+                      for the gravity field. Click a road or rooftop to move
+                      there. Drag to orbit or scroll to zoom.
+                    </p>
                   </>
                 ) : (
-                  <p>
-                    Use the arrow keys to move. At a wall, Up climbs, Down
-                    descends, and Left and Right follow the exterior. Click the
-                    ground to place the guardian. Scroll to zoom and hold Shift
-                    to extend your gravity field.
-                  </p>
+                  <>
+                    <p className="keyboard-instructions">
+                      Move with the arrows or click the street. On walls, Up
+                      climbs, Down descends, and Left and Right round corners.
+                      In flight, E rises and Q descends.
+                    </p>
+                    <p className="keyboard-instructions">
+                      Drag to orbit and scroll to zoom. Hold Shift to extend
+                      your gravity field.
+                    </p>
+                    <p className="touch-instructions">
+                      In Place mode, tap a road or rooftop to move there. Drag
+                      to orbit in either mode. Press and hold the gravity field
+                      button.
+                    </p>
+                    {rules ? (
+                      <p>{rules.objective}</p>
+                    ) : (
+                      <>
+                        <p>
+                          Absorb debris to build mass before the first asteroid
+                          arrives.
+                        </p>
+                        <p>
+                          Pull asteroids off course with the gravity field. Hold
+                          it near damaged buildings to repair them with salvage.
+                        </p>
+                      </>
+                    )}
+                  </>
                 )}
                 <button autoFocus onClick={closePanel}>
-                  Resume patrol
+                  Resume mission
                 </button>
               </section>
             </div>

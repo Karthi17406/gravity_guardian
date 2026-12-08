@@ -10,16 +10,16 @@ export const Splash = () => (
       <div className="splash-art" aria-hidden="true" />
       <h1>Gravity Guardian</h1>
       <p>
-        Explore Harbor District as a growing black hole. Clean up the streets
-        and steer incoming meteors away from the city.
+        Absorb street debris to build mass. Then intercept asteroids before they
+        strike Harbor District.
       </p>
       <button
         className="start-button"
         onClick={(event) => requestExpandedMode(event.nativeEvent, 'game')}
       >
-        Enter Harbor District
+        Enter the city
       </button>
-      <div className="splash-caption">CLICK TO PLACE · ARROW KEYS TO MOVE</div>
+      <div className="splash-caption">CLICK OR TAP A ROAD OR ROOFTOP</div>
     </section>
   </main>
 );

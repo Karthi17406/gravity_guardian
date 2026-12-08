@@ -19,7 +19,7 @@ menu.post('/post-create', async (c) => {
     console.error(`Error creating post: ${error}`);
     return c.json<UiResponse>(
       {
-        showToast: 'Failed to create post',
+        showToast: 'Could not create the game post. Try again.',
       },
       400
     );
@@ -32,8 +32,8 @@ menu.post('/example-form', async (c) => {
       showForm: {
         name: 'exampleForm',
         form: {
-          title: 'Example form',
-          fields: [{ name: 'message', label: 'Message', type: 'string' }],
+          title: 'Preview a message',
+          fields: [{ name: 'message', label: 'Message text', type: 'string' }],
         },
       },
     },

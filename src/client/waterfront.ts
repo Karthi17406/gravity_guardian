@@ -1,6 +1,8 @@
 import { harborIslands } from './harborIslands';
 import * as THREE from 'three';
 import type { CoastalTree } from './coastalTrees';
+import { cloudField } from './coastalSky';
+import { headland } from './coastalLandscape';
 
 const shoreline = [
   { from: [-85, 7], to: [32, 7] },
@@ -144,11 +146,20 @@ export const createWaterfront = (
   const uniforms = {
     clock: { value: 0 },
     daylight: { value: 1 },
+    detail: { value: 1 },
     sun: { value: sun },
     profile: { value: profile },
     islands: {
       value: harborIslands.map(
         ({ x, z, width, depth }) => new THREE.Vector4(x, z, width, depth)
+      ),
+    },
+    headland: {
+      value: new THREE.Vector4(
+        headland.x,
+        headland.z,
+        headland.width,
+        headland.depth
       ),
     },
     edges: {
@@ -168,29 +179,41 @@ export const createWaterfront = (
       }`,
     fragmentShader: `
       varying vec3 waterPoint;
-      uniform float clock, daylight;
+      uniform float clock, daylight, detail;
       uniform vec3 sun;
       uniform sampler2D profile;
       uniform vec4 islands[${harborIslands.length}];
       uniform vec4 edges[${shoreline.length}];
+      uniform vec4 headland;
+      ${cloudField}
       float cross2(vec2 a, vec2 b) { return a.x*b.y - a.y*b.x; }
       void main() {
         vec2 p = waterPoint.xz;
         vec2 flowA = vec2(1.42, 2.72);
         vec2 flowB = vec2(-3.05, 1.31);
-        float a = dot(p, flowA) + clock*1.52 + .85*sin(dot(p, vec2(.27,-.18)) + clock*.49);
-        float b = dot(p, flowB) + clock*1.08;
+        float a = dot(p, flowA) + clock*1.52 + 1.28*sin(dot(p, vec2(.27,-.18)) + clock*.49);
+        float b = dot(p, flowB) + clock*1.08 + .74 * sin(p.y * .11 - clock * .4);
         float ampA = 1.-smoothstep(.3, 2.8, fwidth(a));
         float ampB = 1.-smoothstep(.25, 2.4, fwidth(b));
-        vec2 ripple = flowA*cos(a)*ampA*.023 + flowB*cos(b)*ampB*.012;
+        float longWave = dot(p,vec2(.34,-.27)) + clock*.63;
+        vec2 ripple = flowA*cos(a)*ampA*.019 + flowB*cos(b)*ampB*.008 +
+          vec2(.32,-.26)*cos(longWave)*.054;
+        if (detail > .5) {
+          vec2 fine = vec2(3.8,4.9);
+          float capillary = dot(p,fine) - clock*2.48 + .6*cos(a);
+          ripple += fine*cos(capillary)*(1.-smoothstep(.25,2.2,fwidth(capillary)))*.0037;
+        }
         vec3 normal = normalize(vec3(-ripple.x, 1., -ripple.y));
         vec3 eye = normalize(cameraPosition - waterPoint);
         vec3 reflected = reflect(-eye, normal);
         float grazing = pow(1.-clamp(dot(normal, eye),0.,1.), 3.);
         float distanceToEye = distance(cameraPosition, waterPoint);
-        vec3 lake = mix(vec3(.038,.139,.305), vec3(.43,.59,.77), .25 + grazing*.75);
-        float cloud = .5+.5*sin(reflected.x*8.+reflected.z*7.+reflected.y*14.);
-        lake += cloud*grazing*.036;
+        vec3 skyMirror = mix(vec3(.53,.68,.79), vec3(.09,.30,.61), sqrt(max(0.,reflected.y)));
+        vec3 lake = mix(vec3(.025,.135,.295), skyMirror, .21 + grazing*.79);
+        if (grazing > .045 && reflected.y > 0.) {
+          float cloud = smoothstep(.43,.72,cloudDensity(reflected,clock,0.));
+          lake = mix(lake, vec3(.72,.80,.86), cloud * (.095 + grazing*.32));
+        }
         float glance = max(0.,dot(reflected,normalize(sun)));
         lake += vec3(.79,.88,.92)*(pow(glance,22.)*.065 + pow(glance,125.)*.31)*daylight;
 
@@ -216,10 +239,10 @@ export const createWaterfront = (
         float edgeTint = (1.-smoothstep(.2,14.,shoreDistance))*(1.-grazing*.4);
         vec3 bank = mix(vec3(.12,.19,.21), vec3(.15,.17,.095), .5 + .27*sin(p.x*.18+p.y*.15));
         lake = mix(lake, bank, edgeTint*.62);
-        float wash = .57 + .16 * sin(p.x * .57 + p.y * .67 + clock * .95);
-        float foam = 1. - smoothstep(.08, .43, abs(shoreDistance - wash));
+        float wash = .61 + .31 * sin(p.x * .25 + p.y * .31 + clock * 1.13);
+        float foam = 1. - smoothstep(.055, .24, abs(shoreDistance - wash));
         float breaks = smoothstep(.12,.76, .5 + .34*sin(p.x*1.72-p.y*.93+clock*.47) + .19*sin(p.x*2.8+p.y*3.));
-        lake = mix(lake, vec3(.59,.71,.71), foam * breaks * .22 * daylight);
+        lake = mix(lake, vec3(.59,.71,.71), foam * breaks * .34 * daylight);
         if(nearest < 65.) {
           vec4 mirror = texture2D(profile, lookup);
           lake = mix(lake, mirror.rgb * .73, mirror.a * (1.-smoothstep(14.,65.,nearest)) * (.24+grazing*.60));
@@ -229,8 +252,35 @@ export const createWaterfront = (
           float edge = length((p - shape.xy) / shape.zw);
           float tint = 1. - smoothstep(1.06,1.46,edge);
           lake = mix(lake, vec3(.17,.24,.17), tint * (.19 + grazing * .24));
+          float angle = atan(p.y - shape.y, p.x - shape.x);
+          float lip = 1.03 + .10*cos(angle*3.+(float(island)+1.)*1.7) +
+            .065*sin(angle*5.) + .014*cos(angle*8.+clock*1.6);
+          float surf = 1.-smoothstep(.01,.055,abs(edge-lip));
+          lake = mix(lake,vec3(.63,.74,.75),surf*breaks*.24*daylight);
         }
-        lake += (sin(a)*ampA*.008 + sin(b)*ampB*.006) * (1.-grazing*.5);
+        vec2 basin = (p - headland.xy) / headland.zw;
+        float outer = length(basin);
+        if (outer < 2.4) {
+          float angle = atan(basin.y, basin.x);
+          float coast = outer + .043*sin(angle*5.-1.) + .025*cos(angle*9.+.7);
+          float shallows = 1.-smoothstep(.94,1.19,coast);
+          lake = mix(lake,vec3(.087,.21,.22),shallows*.58);
+          float crest = 1.-smoothstep(.004,.016,abs(coast-1.027-.009*sin(angle*23.+clock*1.2)));
+          lake = mix(lake,vec3(.67,.79,.79),crest*breaks*.36*daylight);
+          // Intersect the reflected ray with a low-cost silhouette of the headland.
+          vec2 ray = reflected.xz / headland.zw;
+          float r = max(dot(ray,ray),.0000001);
+          float along = dot(basin,ray);
+          float hit = along*along - r*(dot(basin,basin)-.88);
+          if (hit > 0. && along < 0. && reflected.y > 0.) {
+            float t = (-along - sqrt(hit)) / r;
+            float height = t * reflected.y;
+            float slope = .7 + .3*sin(angle*3.6 + reflected.x*4.);
+            float mirror = (1.-smoothstep(24.,87.*slope,height)) * smoothstep(0.,2.5,t);
+            lake = mix(lake,vec3(.14,.20,.22),mirror*grazing*.6);
+          }
+        }
+        lake += (sin(a)*ampA*.005 + sin(b)*ampB*.003) * (1.-grazing*.5);
         lake = mix(lake, vec3(.61,.71,.82), smoothstep(140.,650.,distanceToEye)*daylight*.92);
         lake *= mix(vec3(.27,.36,.49),vec3(1.),daylight);
         gl_FragColor = vec4(lake,1.);
@@ -240,9 +290,10 @@ export const createWaterfront = (
   });
   return {
     material,
-    update(time: number, night: number) {
+    update(time: number, night: number, detail: boolean) {
       uniforms.clock.value = time;
       uniforms.daylight.value = 1 - night;
+      uniforms.detail.value = Number(detail);
     },
     dispose() {
       profile.dispose();

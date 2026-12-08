@@ -6,6 +6,8 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
+    "build:standalone": "vite build --config vite.standalone.config.ts",
+    "preview:standalone": "vite preview --config vite.standalone.config.ts",
     "deploy": "npm run test:types && npm run lint && devvit upload",
     "dev": "devvit playtest",
     "launch": "npm run deploy && devvit publish",
@@ -13,7 +15,8 @@
     "login": "devvit login",
     "prettier": "prettier --write .",
     "test:types": "tsc --build",
-    "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test \"src/**/*.test.ts\" \"tools/*.test.mjs\""
+    "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test \"src/**/*.test.ts\" \"tools/*.test.mjs\"",
+    "test:redis": "vitest run tools/player-redis.spec.ts"
   },
   "engines": {
     "node": ">=24.0.0"
@@ -29,6 +32,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@devvit/test": "0.15.6",
     "@eslint/js": "10.0.1",
     "@tailwindcss/vite": "4.3.5",
     "@types/node": "^24.13.3",
@@ -44,6 +48,7 @@
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.2",
-    "vite": "8.3.7"
+    "vite": "8.3.7",
+    "vitest": "4.1.0"
   }
 }
