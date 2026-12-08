@@ -5,6 +5,8 @@ type Surface =
   | 'concrete'
   | 'facade'
   | 'terrain'
+  | 'foliage'
+  | 'bark'
   | 'brick'
   | 'plaster'
   | 'roof'
@@ -73,10 +75,31 @@ const surfaceDetail: Record<Surface, string> = {
       seam*fade*.13*abs(surfaceFacing.y);
   `,
   terrain: `
-    float tonalVariation = detailNoise(surfacePoint.xz * .16);
-    float blades = detailNoise(surfacePoint.xz * 6.2);
-    float bladeFade = 1. - smoothstep(.45, 1.4, length(fwidth(surfacePoint.xz * 6.2)));
-    diffuseColor.rgb *= .81 + tonalVariation * .30 + (blades - .5) * .13 * bladeFade;
+    vec2 lawn = surfacePoint.xz;
+    float broad = detailNoise(lawn * .045) * .6 + detailNoise(lawn * .13) * .4;
+    float clumps = detailNoise(lawn * .9 + vec2(broad * 3.));
+    float dryness = smoothstep(.55, .85, detailNoise(lawn * .07 + 17.));
+    float blades = detailNoise(lawn * 7.3) * .6 + detailNoise(lawn * 15.1) * .4;
+    float bladeFade = 1. - smoothstep(.45, 1.4, length(fwidth(lawn * 7.3)));
+    vec3 dryGrass = diffuseColor.rgb * vec3(1.22, 1.1, .74);
+    vec3 richGrass = diffuseColor.rgb * vec3(.84, 1.02, .82);
+    diffuseColor.rgb = mix(richGrass, dryGrass, dryness * .7);
+    diffuseColor.rgb *= .78 + broad * .3 + (clumps - .5) * .16 +
+      (blades - .5) * .24 * bladeFade;
+  `,
+  foliage: `
+    float leafy = detailNoise(surfaceFacing.xy * 6.3 + surfaceFacing.z * 4.1);
+    float speckle = detailNoise(surfaceFacing.zx * 17. + surfaceFacing.y * 9.);
+    float canopyLight = smoothstep(-.6, .9, surfaceFacing.y);
+    diffuseColor.rgb *= .78 + leafy * .22 + (speckle - .5) * .26;
+    diffuseColor.rgb = mix(diffuseColor.rgb * vec3(.82, .9, .78),
+      diffuseColor.rgb * vec3(1.08, 1.06, .9), canopyLight);
+  `,
+  bark: `
+    float around = atan(surfaceFacing.z, surfaceFacing.x);
+    float ridges = detailNoise(vec2(around * 4.5, materialPoint.y * 1.4));
+    float knots = detailNoise(vec2(around * 1.3, materialPoint.y * 5.));
+    diffuseColor.rgb *= .74 + ridges * .3 + (knots - .5) * .14;
   `,
 };
 
