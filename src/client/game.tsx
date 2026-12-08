@@ -7,10 +7,7 @@ import { CLEANUP_SECONDS, START_RADIUS } from './mission';
 import type { createNeighborhood, NeighborhoodProgress } from './neighborhood';
 import { GameModeMenu } from './gameModeMenu';
 import { extraMode, type GameMode } from './gameModes';
-import {
-  MountainJourney,
-  PersonalBestCelebration,
-} from './achievementJourney';
+import { MountainJourney, PersonalBestCelebration } from './achievementJourney';
 import { standardScore } from '../shared/standardGame';
 import { JOURNEY_MILESTONES } from '../shared/journey';
 import type { RunEvidence, StandardLeaderboard } from '../shared/player';
@@ -35,13 +32,6 @@ import {
   saveScore,
   completeLocalMission,
 } from './leaderboard';
-
-const SURFACE_LABELS = {
-  Ground: 'Street level',
-  Wall: 'Wall',
-  Roof: 'Rooftop',
-  Flight: 'Airborne',
-};
 
 const INITIAL_PROGRESS: NeighborhoodProgress = {
   itemsEaten: 0,
@@ -158,10 +148,7 @@ export const App = () => {
     setSaveFeedback('Saving your score…');
     let saved = false;
     try {
-      const savedResult = await saveStandard(
-        request.sessionId,
-        request.result
-      );
+      const savedResult = await saveStandard(request.sessionId, request.result);
       setPlayer({ kind: 'registered', profile: savedResult.profile });
       setNewlyUnlockedMilestones(savedResult.newlyUnlockedMilestones);
       setJourneyOpen(!savedResult.personalBest);
@@ -427,11 +414,7 @@ export const App = () => {
             type: 'image/png',
           })
         : undefined;
-      if (
-        file &&
-        navigator.share &&
-        navigator.canShare?.({ files: [file] })
-      ) {
+      if (file && navigator.share && navigator.canShare?.({ files: [file] })) {
         await navigator.share({
           title: 'Gravity Guardian achievement',
           text,
@@ -507,9 +490,22 @@ export const App = () => {
   const breakdown = standardScore(progress.itemsEaten, progress.intercepted);
   const growing = !rules && progress.phase === 'CLEANING';
   const warning = !rules && progress.phase === 'WARNING';
-  const clock = formatTime(progress.seconds);
   const timeLeft =
     growing || warning ? progress.phaseSeconds : progress.seconds;
+  const timerUrgent = !!(rules || growing || warning);
+  const phaseLabel = rules
+    ? null
+    : growing
+      ? 'Phase 1 · Debris sweep'
+      : warning
+        ? 'Incoming threat'
+        : progress.disaster;
+  const missionDetails =
+    (progress.impactSeconds !== null && !growing && !warning) ||
+    !!progress.cleanup ||
+    !!progress.chaosEvent ||
+    !!progress.buildings ||
+    (!cleaning && !growing && !warning);
   const standing = progress.totalBuildings - progress.destroyed;
   const resetRun = () => {
     resultGeneration.current++;
@@ -710,134 +706,171 @@ export const App = () => {
       </figure>
       {runId && sceneReady && (
         <>
-          <header className="city-heading">
-            <p>{name}</p>
-            <h1>Harbor District</h1>
+          <header className="hud-topbar">
+            <div className="hud-corner-group">
+              <button
+                className="hud-corner-button"
+                aria-label="Pause"
+                onClick={() => openPanel('pause')}
+              >
+                <span className="pause-glyph" aria-hidden="true" />
+                <span className="hud-button-label">Pause</span>
+              </button>
+              <button
+                className="hud-corner-button"
+                aria-label="Mute"
+                aria-pressed={audio.muted}
+                title={audio.muted ? 'Unmute' : 'Mute'}
+                onClick={() => applyAudio({ ...audio, muted: !audio.muted })}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+                  {audio.muted ? (
+                    <path d="M16 9.5l5 5M21 9.5l-5 5" />
+                  ) : (
+                    <path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.2 6.5a7.8 7.8 0 0 1 0 11" />
+                  )}
+                </svg>
+              </button>
+            </div>
+
+            <section className="hud-scoreboard" aria-label="Mission status">
+              <div className="hud-level">
+                <p>{name ? `${name} · Harbor District` : 'Harbor District'}</p>
+                <h1>{rules?.title ?? 'Standard Game'}</h1>
+              </div>
+              <div className="hud-readouts">
+                <div
+                  className="hud-pill hud-timer"
+                  data-urgent={timerUrgent && timeLeft <= 10}
+                  data-critical={timerUrgent && timeLeft <= 5}
+                  aria-label={`${timeLeft} seconds left`}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="13" r="8" />
+                    <path d="M12 9v4l2.5 2.5M9.5 2.5h5" />
+                  </svg>
+                  <strong>{formatTime(timeLeft)}</strong>
+                </div>
+                <div className="hud-pill hud-score" aria-label="Score">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4-4.7-4.4 6.4-.8z" />
+                  </svg>
+                  <span>Score</span>
+                  <strong key={progress.score}>
+                    {progress.score.toLocaleString()}
+                  </strong>
+                </div>
+              </div>
+              {phaseLabel && <p className="hud-phase">{phaseLabel}</p>}
+            </section>
+
+            <button
+              className="hud-corner-button"
+              aria-label="Settings"
+              onClick={() => openPanel('settings')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" />
+              </svg>
+              <span className="hud-button-label">Settings</span>
+            </button>
           </header>
 
-          <nav className="hud-actions" aria-label="Game controls">
-            <button onClick={() => openPanel('pause')}>Pause</button>
-            <button onClick={() => openPanel('settings')}>Settings</button>
-          </nav>
-
-          <section
-            className="mission-panel hud-glass"
-            aria-label="Mission status"
-          >
-            <div
-              className="mission-title"
-              data-urgent={!!(rules || growing || warning) && timeLeft <= 10}
-              data-critical={!!(rules || growing || warning) && timeLeft <= 5}
+          {missionDetails && (
+            <section
+              className="mission-panel hud-glass"
+              aria-label="Mission details"
             >
-              <strong>
-                {rules?.title ??
-                  (growing
-                    ? 'Debris sweep'
-                    : warning
-                      ? 'Incoming threat'
-                      : progress.disaster)}
-              </strong>
-              <span
-                aria-label={
-                  growing || warning
-                    ? `${progress.phaseSeconds} seconds left`
-                    : `${progress.seconds} seconds left in the mission`
-                }
-              >
-                {growing || warning ? `${progress.phaseSeconds}s left` : clock}
-              </span>
-            </div>
-            <div className="score-row">
-              <span>Score</span>
-              <strong>{progress.score.toLocaleString()}</strong>
-            </div>
-            {progress.impactSeconds !== null && !growing && !warning && (
-              <div
-                className="impact-eta"
-                data-imminent={progress.impactSeconds <= 5}
-              >
-                <span>
-                  {progress.impactSeconds <= 5
-                    ? 'Impact imminent'
-                    : 'Next impact'}
-                </span>
-                <strong>{progress.impactSeconds}s</strong>
-              </div>
-            )}
-            {progress.cleanup && (
-              <div className="mode-meter">
-                <div className="meter-label">
-                  <strong>Cleanup</strong>
-                  <span>{progress.cleanup.percent}%</span>
+              {progress.impactSeconds !== null && !growing && !warning && (
+                <div
+                  className="impact-eta"
+                  data-imminent={progress.impactSeconds <= 5}
+                >
+                  <span>
+                    {progress.impactSeconds <= 5
+                      ? 'Impact imminent'
+                      : 'Next impact'}
+                  </span>
+                  <strong>{progress.impactSeconds}s</strong>
                 </div>
-                <progress
-                  aria-label="Cleanup"
-                  value={progress.cleanup.percent}
-                  max={100}
-                />
-                <small>
-                  {progress.itemsEaten} / {progress.cleanup.total} collected
-                </small>
-              </div>
-            )}
-            {progress.chaosEvent && (
-              <p className="chaos-event">{progress.chaosEvent}</p>
-            )}
-            {progress.buildings && (
-              <ul
-                className="protected-sites"
-                aria-label="Protected building health"
-              >
-                {progress.buildings.map(({ name: site, health }) => (
-                  <li key={site} data-damaged={health < 100}>
-                    <div>
-                      <span>{site}</span>
-                      <strong>{health ? `${health}%` : 'Destroyed'}</strong>
-                    </div>
-                    <progress
-                      aria-label={`${site} health`}
-                      value={health}
-                      max={100}
-                    />
-                  </li>
-                ))}
-              </ul>
-            )}
-            {!cleaning && !growing && !warning && (
-              <dl className="mission-stats">
-                <div>
-                  <dt>City status</dt>
-                  <dd>{progress.protection}%</dd>
+              )}
+              {progress.cleanup && (
+                <div className="mode-meter">
+                  <div className="meter-label">
+                    <strong>Cleanup</strong>
+                    <span>{progress.cleanup.percent}%</span>
+                  </div>
+                  <progress
+                    aria-label="Cleanup"
+                    value={progress.cleanup.percent}
+                    max={100}
+                  />
+                  <small>
+                    {progress.itemsEaten} / {progress.cleanup.total} collected
+                  </small>
                 </div>
-                <div>
-                  <dt
-                    aria-label={
-                      rules ? 'Buildings still standing' : 'Buildings secured'
-                    }
-                  >
-                    {rules ? 'Standing' : 'Secured'}
-                  </dt>
-                  <dd>{rules ? standing : progress.saved}</dd>
-                </div>
-                <div>
-                  <dt aria-label="Asteroids absorbed">Absorbed</dt>
-                  <dd>{progress.intercepted}</dd>
-                </div>
-                <div>
-                  <dt>Destroyed</dt>
-                  <dd>{progress.destroyed}</dd>
-                </div>
-                <div>
-                  <dt>Buildings</dt>
-                  <dd>{progress.totalBuildings}</dd>
-                </div>
-                <div>
-                  <dt>Damaged</dt>
-                  <dd>{progress.damagedBuildings}</dd>
-                </div>
-              </dl>
-            )}
-          </section>
+              )}
+              {progress.chaosEvent && (
+                <p className="chaos-event">{progress.chaosEvent}</p>
+              )}
+              {progress.buildings && (
+                <ul
+                  className="protected-sites"
+                  aria-label="Protected building health"
+                >
+                  {progress.buildings.map(({ name: site, health }) => (
+                    <li key={site} data-damaged={health < 100}>
+                      <div>
+                        <span>{site}</span>
+                        <strong>{health ? `${health}%` : 'Destroyed'}</strong>
+                      </div>
+                      <progress
+                        aria-label={`${site} health`}
+                        value={health}
+                        max={100}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {!cleaning && !growing && !warning && (
+                <dl className="mission-stats">
+                  <div>
+                    <dt>City status</dt>
+                    <dd>{progress.protection}%</dd>
+                  </div>
+                  <div>
+                    <dt
+                      aria-label={
+                        rules ? 'Buildings still standing' : 'Buildings secured'
+                      }
+                    >
+                      {rules ? 'Standing' : 'Secured'}
+                    </dt>
+                    <dd>{rules ? standing : progress.saved}</dd>
+                  </div>
+                  <div>
+                    <dt aria-label="Asteroids absorbed">Absorbed</dt>
+                    <dd>{progress.intercepted}</dd>
+                  </div>
+                  <div>
+                    <dt>Destroyed</dt>
+                    <dd>{progress.destroyed}</dd>
+                  </div>
+                  <div>
+                    <dt>Buildings</dt>
+                    <dd>{progress.totalBuildings}</dd>
+                  </div>
+                  <div>
+                    <dt>Damaged</dt>
+                    <dd>{progress.damagedBuildings}</dd>
+                  </div>
+                </dl>
+              )}
+            </section>
+          )}
 
           {warning && (
             <div className="impact-alert" role="alert">
@@ -848,55 +881,6 @@ export const App = () => {
               </div>
             </div>
           )}
-
-          <section
-            className="growth-panel hud-glass"
-            aria-label="Black hole status"
-          >
-            <div className="player-location">
-              <strong>{SURFACE_LABELS[progress.mode]}</strong>
-              <span>{progress.altitude} m</span>
-            </div>
-            {progress.boosts.length > 0 && (
-              <ul className="active-boosts" aria-label="Active boosts">
-                {progress.boosts.map(({ label, seconds }) => (
-                  <li key={label}>
-                    <span>{label}</span>
-                    <strong>{seconds}s</strong>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="meter-label">
-              <strong>Gravity energy</strong>
-              <span>{progress.energy}%</span>
-            </div>
-            <progress
-              className="energy-meter"
-              value={progress.energy}
-              max={100}
-              aria-label="Gravity energy"
-            />
-            <div className="meter-label">
-              <strong>Mass tier {progress.level}</strong>
-              <span>{progress.growthPercent}%</span>
-            </div>
-            <progress
-              className="growth-meter"
-              value={progress.growthPercent}
-              max={100}
-              aria-label="Mass tier progress"
-            />
-            <p>
-              <span>{progress.holeDiameter.toFixed(1)} m diameter</span>
-              {rules?.debris !== 'none' && (
-                <span>Debris {progress.itemsEaten}</span>
-              )}
-              {(rules ? rules.salvage : !growing) && (
-                <span>Salvage {progress.cargo}</span>
-              )}
-            </p>
-          </section>
 
           <div className="view-controls" aria-label="Camera and gravity field">
             <div

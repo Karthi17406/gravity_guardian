@@ -682,7 +682,7 @@ const addCity = (
   scene.add(city);
   const trees = createCoastalTrees(city);
 
-  const grass = addSurfaceDetail(makeMaterial(0x8c995f), 'terrain');
+  const grass = addSurfaceDetail(makeMaterial(0x6f8c4b, 0.95), 'terrain');
   const asphalt = addSurfaceDetail(
     new THREE.MeshPhysicalMaterial({
       color: 0x414447,
@@ -2296,9 +2296,9 @@ export const createNeighborhood = (
         delta
       );
     }
-    if (Math.hypot(motion.velocity.x, motion.velocity.z) > 0.25) {
-      navigationHeading.copy(motion.velocity).setY(0).normalize();
-    }
+    // Point the map arrow where the camera faces: the direction "forward"
+    // (the Up key) moves you, so it turns as the view is rotated.
+    orbit.getForward(navigationHeading);
     drawMap(
       hole.position,
       predictedImpacts,

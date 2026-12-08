@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { addSurfaceDetail } from './surfaceDetail';
 
 export type CoastalTree = {
   x: number;
@@ -26,8 +28,8 @@ export const createCoastalTrees = (scene: THREE.Group) => {
     color: THREE.Color;
     phase: number;
   }[] = [];
-  const bark = [0x72533c, 0x836249, 0x654c3b];
-  const greens = [0x53754b, 0x617f4c, 0x7e9258, 0x446b56, 0x688655, 0x80975e];
+  const bark = [0x5e4634, 0x6d5240, 0x55443a];
+  const greens = [0x4b6e38, 0x5b7f3d, 0x6f8f45, 0x3f6743, 0x62884a, 0x789a4e];
   const up = new THREE.Vector3(0, 1, 0);
   const direction = new THREE.Vector3();
   const tip = new THREE.Vector3();
@@ -102,6 +104,25 @@ export const createCoastalTrees = (scene: THREE.Group) => {
         phase: branchPhase,
       });
     }
+    // Lower, darker clumps fill the gap between trunk and canopy.
+    for (let fill = 0; fill < 2; fill++) {
+      const angle = phase + 1.2 + fill * Math.PI;
+      crowns.push({
+        position: new THREE.Vector3(
+          fork.x + Math.cos(angle) * width * 0.42,
+          height * (0.74 + noise(fill + 30) * 0.08),
+          fork.z + Math.sin(angle) * width * 0.42
+        ),
+        size: new THREE.Vector3(
+          width * 0.62,
+          scale * (spread ? 0.55 : 0.72),
+          width * 0.58
+        ),
+        angle,
+        color: color.clone().multiplyScalar(0.82),
+        phase: phase + fill,
+      });
+    }
     crowns.push({
       position: new THREE.Vector3(fork.x + 0.27 * scale, height * 1.07, fork.z),
       size: new THREE.Vector3(
@@ -116,25 +137,51 @@ export const createCoastalTrees = (scene: THREE.Group) => {
   };
 
   const finish = () => {
-    const barkGeometry = new THREE.CylinderGeometry(0.41, 1, 1, 6, 1);
-    const leafGeometry = new THREE.IcosahedronGeometry(1, 1);
+    const barkGeometry = new THREE.CylinderGeometry(0.36, 1, 1, 8, 2);
+    // Weld the sphere so the lumpy leaf clusters shade smoothly instead of
+    // as flat crystal facets.
+    const sphere = new THREE.IcosahedronGeometry(1, 2);
+    sphere.deleteAttribute('normal');
+    sphere.deleteAttribute('uv');
+    const leafGeometry = mergeVertices(sphere);
+    sphere.dispose();
     const position = leafGeometry.getAttribute('position');
+    const shades: number[] = [];
     for (let i = 0; i < position.count; i++) {
       const x = position.getX(i),
         y = position.getY(i),
         z = position.getZ(i);
-      const shape = 1 + 0.13 * Math.sin(6 * x + 8 * y + 3 * z);
-      position.setXYZ(i, x * shape, y * shape, z * shape);
+      // Overlapping bumps read as separate leaf clusters within a clump.
+      const shape =
+        1 +
+        0.14 * Math.sin(5.3 * x + 7.1 * y + 2.9 * z) +
+        0.08 * Math.sin(11.7 * x - 9.3 * z + 4.1 * y) +
+        0.05 * Math.sin(19 * y + 17 * x - 13 * z);
+      position.setXYZ(i, x * shape, y * shape * 0.92, z * shape);
+      // Baked occlusion: dark, cool interior underneath, sunlit top.
+      const light =
+        0.5 + 0.55 * THREE.MathUtils.smoothstep(y, -1, 0.9) + (shape - 1) * 0.9;
+      shades.push(light * 0.97, light, light * 0.9);
     }
+    leafGeometry.setAttribute(
+      'color',
+      new THREE.Float32BufferAttribute(shades, 3)
+    );
     leafGeometry.computeVertexNormals();
     const wood = new THREE.InstancedMesh(
       barkGeometry,
-      new THREE.MeshStandardMaterial({ roughness: 0.98, flatShading: true }),
+      addSurfaceDetail(
+        new THREE.MeshStandardMaterial({ roughness: 0.97 }),
+        'bark'
+      ),
       limbs.length
     );
     const leaves = new THREE.InstancedMesh(
       leafGeometry,
-      new THREE.MeshStandardMaterial({ roughness: 0.95, flatShading: true }),
+      addSurfaceDetail(
+        new THREE.MeshStandardMaterial({ roughness: 0.88, vertexColors: true }),
+        'foliage'
+      ),
       crowns.length
     );
     wood.instanceMatrix.setUsage(THREE.DynamicDrawUsage);

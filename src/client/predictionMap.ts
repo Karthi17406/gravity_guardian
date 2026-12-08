@@ -78,6 +78,15 @@ export const createPredictionMap = (
     context.save();
     context.translate(x, y);
     context.rotate(Math.atan2(heading.x, -heading.z));
+    const cone = context.createRadialGradient(0, 0, 4, 0, 0, 34);
+    cone.addColorStop(0, `${PLAYER_RING_COLOR}73`);
+    cone.addColorStop(1, `${PLAYER_RING_COLOR}00`);
+    context.beginPath();
+    context.moveTo(0, 0);
+    context.arc(0, 0, 34, -Math.PI / 2 - 0.5, -Math.PI / 2 + 0.5);
+    context.closePath();
+    context.fillStyle = cone;
+    context.fill();
     context.beginPath();
     context.moveTo(0, -11);
     context.lineTo(8, 8);
