@@ -6,8 +6,13 @@ import { DEFAULT_AUDIO, type AudioSettings } from './missionAudio';
 import { CLEANUP_SECONDS, START_RADIUS } from './mission';
 import type { createNeighborhood, NeighborhoodProgress } from './neighborhood';
 import { GameModeMenu } from './gameModeMenu';
+import { GravityMark } from './brandMark';
 import { extraMode, type GameMode } from './gameModes';
-import { MountainJourney, PersonalBestCelebration } from './achievementJourney';
+import {
+  MountainJourney,
+  PersonalBestTracker,
+  PersonalBestCelebration,
+} from './achievementJourney';
 import { standardScore } from '../shared/standardGame';
 import { JOURNEY_MILESTONES } from '../shared/journey';
 import type { RunEvidence, StandardLeaderboard } from '../shared/player';
@@ -26,12 +31,44 @@ import {
 import {
   readLocalName,
   readLocalJourney,
+  readLocalPersonalBest,
+  readLocalPersonalBestById,
   readLocalScore,
   readScores,
   rememberLocalName,
   saveScore,
   completeLocalMission,
 } from './leaderboard';
+
+const SURFACE_LABELS = {
+  Ground: 'Street level',
+  Wall: 'Wall',
+  Roof: 'Rooftop',
+  Flight: 'Airborne',
+};
+
+const AnimatedScore = ({ score }: { score: number }) => {
+  const [shown, setShown] = useState(() =>
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches ? score : 0
+  );
+
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+    let frame = 0;
+    const start = performance.now();
+    const animate = (now: number) => {
+      const progress = Math.min((now - start) / 1100, 1);
+      const eased = 1 - (1 - progress) ** 4;
+      setShown(Math.round(score * eased));
+      if (progress < 1) frame = requestAnimationFrame(animate);
+    };
+    frame = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(frame);
+  }, [score]);
+
+  return <>{shown.toLocaleString()}</>;
+};
 
 const INITIAL_PROGRESS: NeighborhoodProgress = {
   itemsEaten: 0,
@@ -63,6 +100,17 @@ const INITIAL_PROGRESS: NeighborhoodProgress = {
 const formatTime = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
+const defaultHighGraphics = !(
+  window.matchMedia('(pointer: coarse)').matches &&
+  navigator.hardwareConcurrency > 0 &&
+  navigator.hardwareConcurrency <= 4
+);
+
+type PersonalBestResult =
+  | { kind: 'new'; previousBest: number; score: number }
+  | { kind: 'matched'; previousBest: number; score: number }
+  | { kind: 'lower'; previousBest: number; score: number };
+
 export const App = () => {
   const sceneHost = useRef<HTMLDivElement>(null);
   const mapCanvas = useRef<HTMLCanvasElement>(null);
@@ -80,6 +128,13 @@ export const App = () => {
   const [scores, setScores] = useState(() => (redditGame ? [] : readScores()));
   const { player, setPlayer } = usePlayerData();
   const registered = player.kind === 'registered' ? player.profile : undefined;
+  const journeyProgress =
+    registered?.journey ?? (!redditGame ? readLocalJourney() : undefined);
+  const nextJourneyMilestone = journeyProgress
+    ? JOURNEY_MILESTONES.find(
+        ({ day }) => day > journeyProgress.unlockedCheckpoints
+      )
+    : undefined;
   const askName =
     player.kind === 'new' || (player.kind === 'standalone' && !localName);
   const returningName = registered?.playerName || localName;
@@ -95,6 +150,7 @@ export const App = () => {
     null
   );
   const resultGeneration = useRef(0);
+  const localPlayerId = useRef<string | null>(null);
 
   const [shareStatus, setShareStatus] = useState('');
   const [copyText, setCopyText] = useState('');
@@ -102,6 +158,8 @@ export const App = () => {
     previousScore: number;
     newScore: number;
   } | null>(null);
+  const [personalBestResult, setPersonalBestResult] =
+    useState<PersonalBestResult | null>(null);
   const [journeyOpen, setJourneyOpen] = useState(false);
   const [newlyUnlockedMilestones, setNewlyUnlockedMilestones] = useState<
     number[]
@@ -111,6 +169,27 @@ export const App = () => {
   const [sceneReady, setSceneReady] = useState(false);
   const [showZoomTip, setShowZoomTip] = useState(true);
   const [progress, setProgress] = useState(INITIAL_PROGRESS);
+  const localPersonalBest = !redditGame
+    ? readLocalPersonalBest(name || localName)
+    : undefined;
+  const personalBestScore =
+    registered?.bestScore ?? localPersonalBest?.bestScore ?? 0;
+  const personalBestName =
+    registered?.playerName ??
+    localPersonalBest?.playerName ??
+    name ??
+    localName;
+  const hasPreviousPersonalBest = registered
+    ? registered.totalGamesPlayed > 0
+    : (localPersonalBest?.hasPlayed ?? false);
+  const personalBestState =
+    player.kind === 'loading'
+      ? 'loading'
+      : player.kind === 'offline'
+        ? 'unavailable'
+        : player.kind === 'guest'
+          ? 'guest'
+          : 'ready';
   const previousScore =
     registered ??
     (!redditGame && (!runId || progress.outcome !== 'active')
@@ -121,10 +200,10 @@ export const App = () => {
     sizeWarning: boolean;
   } | null>(null);
   const [panel, setPanel] = useState<'pause' | 'settings' | null>(null);
-  const [detailed, setDetailed] = useState(true);
+  const [detailed, setDetailed] = useState(defaultHighGraphics);
   const [touchLook, setTouchLook] = useState(false);
   const [fieldActive, setFieldActive] = useState(false);
-  const detailedRef = useRef(true);
+  const detailedRef = useRef(defaultHighGraphics);
   const [sensitivity, setSensitivity] = useState(1);
   const sensitivityRef = useRef(1);
   const [audio, setAudio] = useState(DEFAULT_AUDIO);
@@ -150,6 +229,15 @@ export const App = () => {
     try {
       const savedResult = await saveStandard(request.sessionId, request.result);
       setPlayer({ kind: 'registered', profile: savedResult.profile });
+      setPersonalBestResult({
+        kind: savedResult.personalBest
+          ? 'new'
+          : savedResult.score.finalScore === savedResult.previousBest
+            ? 'matched'
+            : 'lower',
+        previousBest: savedResult.previousBest,
+        score: savedResult.score.finalScore,
+      });
       setNewlyUnlockedMilestones(savedResult.newlyUnlockedMilestones);
       setJourneyOpen(!savedResult.personalBest);
       if (savedResult.personalBest)
@@ -202,14 +290,32 @@ export const App = () => {
       return;
     resultSaved.current = runId;
     if (!redditGame) {
-      const previousBest = readLocalScore(name)?.bestScore ?? 0;
+      const profileId = localPlayerId.current;
+      if (!profileId) throw new Error('Local player identity is unavailable.');
+      const localProfile = readLocalPersonalBestById(profileId);
+      if (!localProfile)
+        throw new Error('Local player profile is unavailable.');
+      const previousBest = localProfile.bestScore;
+      setPersonalBestResult({
+        kind:
+          progress.score > previousBest
+            ? 'new'
+            : progress.score === previousBest
+              ? 'matched'
+              : 'lower',
+        previousBest,
+        score: progress.score,
+      });
       setScores(
-        saveScore({
-          id: runId,
-          name,
-          score: progress.score,
-          duration: progress.duration,
-        })
+        saveScore(
+          {
+            id: runId,
+            name,
+            score: progress.score,
+            duration: progress.duration,
+          },
+          profileId
+        )
       );
       const advanced = completeLocalMission();
       setNewlyUnlockedMilestones(advanced.newlyUnlocked);
@@ -349,7 +455,7 @@ export const App = () => {
       'GRAVITY GUARDIAN · Sakura Mountain Journey',
       `${name || 'Mountain traveler'} · Mountain level ${journey.unlockedCheckpoints}`,
       `Current streak: ${journey.currentStreak} days`,
-      `Best score: ${(registered?.bestScore ?? readLocalScore(name)?.bestScore ?? 0).toLocaleString()}`,
+      `Best score: ${personalBestScore.toLocaleString()}`,
       `Latest milestone: ${milestone?.title ?? 'First Steps ahead'}`,
     ].join('\n');
     const canvas = document.createElement('canvas');
@@ -390,7 +496,7 @@ export const App = () => {
         340
       );
       context.fillText(
-        `Best score ${(registered?.bestScore ?? readLocalScore(name)?.bestScore ?? 0).toLocaleString()}`,
+        `Best score ${personalBestScore.toLocaleString()}`,
         72,
         458
       );
@@ -462,12 +568,14 @@ export const App = () => {
       )
         sessionId = (await startStandard()).sessionId;
       setRankedSession(sessionId);
-      if (!redditGame && playerName) {
-        rememberLocalName(playerName);
-        setLocalName(playerName);
+      if (!redditGame) {
+        const localPlayerName = playerName || 'Guest';
+        localPlayerId.current = rememberLocalName(localPlayerName);
+        if (playerName) setLocalName(playerName);
       }
       setName(playerName || 'Guest');
       setPersonalBest(null);
+      setPersonalBestResult(null);
       setJourneyOpen(false);
       setNewlyUnlockedMilestones([]);
       setRunId(
@@ -514,6 +622,8 @@ export const App = () => {
     setSaveFeedback('');
     setCanRetrySave(false);
     setSaving(false);
+    setPersonalBest(null);
+    setPersonalBestResult(null);
     setSceneError(false);
     setSceneReady(false);
     setShowZoomTip(true);
@@ -547,7 +657,20 @@ export const App = () => {
   };
 
   return (
-    <main className="game-shell" data-embedded={window.parent !== window}>
+    <main
+      className="game-shell"
+      data-embedded={window.parent !== window}
+      onClickCapture={(event) => {
+        const button =
+          event.target instanceof Element
+            ? event.target.closest('button')
+            : null;
+        if (!button) return;
+        controls.current?.playUiCue(
+          button.dataset.audioCue === 'navigate' ? 'navigate' : 'select'
+        );
+      }}
+    >
       {!runId && !showModes && (
         <div className="pause-overlay mission-start-overlay">
           <form
@@ -557,6 +680,10 @@ export const App = () => {
               void startMission();
             }}
           >
+            <div className="game-emblem">
+              <GravityMark />
+            </div>
+            <p className="game-kicker">HARBOR DISTRICT · GRAVITY RESPONSE</p>
             <h1>Gravity Guardian</h1>
             {rules ? (
               <p>
@@ -567,6 +694,14 @@ export const App = () => {
                 Absorb debris, build mass, and defend Harbor District from
                 incoming asteroids.
               </p>
+            )}
+            {selectedMode === 'standard' && (
+              <PersonalBestTracker
+                playerName={personalBestName}
+                bestScore={personalBestScore}
+                hasPreviousScore={hasPreviousPersonalBest}
+                state={personalBestState}
+              />
             )}
             {askName && (
               <>
@@ -588,14 +723,14 @@ export const App = () => {
               </>
             )}
             {returningName && <p>Welcome back, {returningName}.</p>}
-            {previousScore && (
-              <p>
-                Standard best {previousScore.bestScore.toLocaleString()}
-                {previousScore.latestScore !== null &&
-                  (!registered || registered.totalGamesPlayed > 0) &&
-                  ` · Last score ${previousScore.latestScore.toLocaleString()}`}
-              </p>
-            )}
+            {previousScore?.latestScore !== null &&
+              previousScore !== undefined &&
+              (!registered || registered.totalGamesPlayed > 0) && (
+                <p>
+                  Last Standard score{' '}
+                  {previousScore.latestScore.toLocaleString()}
+                </p>
+              )}
             {player.kind === 'loading' && (
               <p role="status">Loading your player profile…</p>
             )}
@@ -621,6 +756,7 @@ export const App = () => {
                 type="button"
                 disabled={starting || player.kind === 'loading'}
                 className="mode-open"
+                data-audio-cue="navigate"
                 onClick={() => setShowModes(true)}
               >
                 Choose game mode
@@ -710,6 +846,7 @@ export const App = () => {
             <div className="hud-corner-group">
               <button
                 className="hud-corner-button"
+                data-audio-cue="navigate"
                 aria-label="Pause"
                 onClick={() => openPanel('pause')}
               >
@@ -768,6 +905,7 @@ export const App = () => {
             <button
               className="hud-corner-button"
               aria-label="Settings"
+              data-audio-cue="navigate"
               onClick={() => openPanel('settings')}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -778,96 +916,114 @@ export const App = () => {
             </button>
           </header>
 
-          {missionDetails && (
+          {(missionDetails || selectedMode === 'standard') && (
             <section
               className="mission-panel hud-glass"
               aria-label="Mission details"
             >
-              {progress.impactSeconds !== null && !growing && !warning && (
-                <div
-                  className="impact-eta"
-                  data-imminent={progress.impactSeconds <= 5}
-                >
-                  <span>
-                    {progress.impactSeconds <= 5
-                      ? 'Impact imminent'
-                      : 'Next impact'}
-                  </span>
-                  <strong>{progress.impactSeconds}s</strong>
-                </div>
+              {selectedMode === 'standard' && (
+                <PersonalBestTracker
+                  playerName={personalBestName}
+                  bestScore={personalBestScore}
+                  hasPreviousScore={hasPreviousPersonalBest}
+                  state={personalBestState}
+                  compact
+                />
               )}
-              {progress.cleanup && (
-                <div className="mode-meter">
-                  <div className="meter-label">
-                    <strong>Cleanup</strong>
-                    <span>{progress.cleanup.percent}%</span>
-                  </div>
-                  <progress
-                    aria-label="Cleanup"
-                    value={progress.cleanup.percent}
-                    max={100}
-                  />
-                  <small>
-                    {progress.itemsEaten} / {progress.cleanup.total} collected
-                  </small>
-                </div>
-              )}
-              {progress.chaosEvent && (
-                <p className="chaos-event">{progress.chaosEvent}</p>
-              )}
-              {progress.buildings && (
-                <ul
-                  className="protected-sites"
-                  aria-label="Protected building health"
-                >
-                  {progress.buildings.map(({ name: site, health }) => (
-                    <li key={site} data-damaged={health < 100}>
-                      <div>
-                        <span>{site}</span>
-                        <strong>{health ? `${health}%` : 'Destroyed'}</strong>
+              {missionDetails && (
+                <>
+                  {progress.impactSeconds !== null && !growing && !warning && (
+                    <div
+                      className="impact-eta"
+                      data-imminent={progress.impactSeconds <= 5}
+                    >
+                      <span>
+                        {progress.impactSeconds <= 5
+                          ? 'Impact imminent'
+                          : 'Next impact'}
+                      </span>
+                      <strong>{progress.impactSeconds}s</strong>
+                    </div>
+                  )}
+                  {progress.cleanup && (
+                    <div className="mode-meter">
+                      <div className="meter-label">
+                        <strong>Cleanup</strong>
+                        <span>{progress.cleanup.percent}%</span>
                       </div>
                       <progress
-                        aria-label={`${site} health`}
-                        value={health}
+                        aria-label="Cleanup"
+                        value={progress.cleanup.percent}
                         max={100}
                       />
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {!cleaning && !growing && !warning && (
-                <dl className="mission-stats">
-                  <div>
-                    <dt>City status</dt>
-                    <dd>{progress.protection}%</dd>
-                  </div>
-                  <div>
-                    <dt
-                      aria-label={
-                        rules ? 'Buildings still standing' : 'Buildings secured'
-                      }
+                      <small>
+                        {progress.itemsEaten} / {progress.cleanup.total}{' '}
+                        collected
+                      </small>
+                    </div>
+                  )}
+                  {progress.chaosEvent && (
+                    <p className="chaos-event">{progress.chaosEvent}</p>
+                  )}
+                  {progress.buildings && (
+                    <ul
+                      className="protected-sites"
+                      aria-label="Protected building health"
                     >
-                      {rules ? 'Standing' : 'Secured'}
-                    </dt>
-                    <dd>{rules ? standing : progress.saved}</dd>
-                  </div>
-                  <div>
-                    <dt aria-label="Asteroids absorbed">Absorbed</dt>
-                    <dd>{progress.intercepted}</dd>
-                  </div>
-                  <div>
-                    <dt>Destroyed</dt>
-                    <dd>{progress.destroyed}</dd>
-                  </div>
-                  <div>
-                    <dt>Buildings</dt>
-                    <dd>{progress.totalBuildings}</dd>
-                  </div>
-                  <div>
-                    <dt>Damaged</dt>
-                    <dd>{progress.damagedBuildings}</dd>
-                  </div>
-                </dl>
+                      {progress.buildings.map(({ name: site, health }) => (
+                        <li key={site} data-damaged={health < 100}>
+                          <div>
+                            <span>{site}</span>
+                            <strong>
+                              {health ? `${health}%` : 'Destroyed'}
+                            </strong>
+                          </div>
+                          <progress
+                            aria-label={`${site} health`}
+                            value={health}
+                            max={100}
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {!cleaning && !growing && !warning && (
+                    <dl className="mission-stats">
+                      <div>
+                        <dt>City status</dt>
+                        <dd>{progress.protection}%</dd>
+                      </div>
+                      <div>
+                        <dt
+                          aria-label={
+                            rules
+                              ? 'Buildings still standing'
+                              : 'Buildings secured'
+                          }
+                        >
+                          {rules ? 'Standing' : 'Secured'}
+                        </dt>
+                        <dd>{rules ? standing : progress.saved}</dd>
+                      </div>
+                      <div>
+                        <dt aria-label="Asteroids absorbed">Absorbed</dt>
+                        <dd>{progress.intercepted}</dd>
+                      </div>
+                      <div>
+                        <dt>Destroyed</dt>
+                        <dd>{progress.destroyed}</dd>
+                      </div>
+                      <div>
+                        <dt>Buildings</dt>
+                        <dd>{progress.totalBuildings}</dd>
+                      </div>
+                      <div>
+                        <dt>Damaged</dt>
+                        <dd>{progress.damagedBuildings}</dd>
+                      </div>
+                    </dl>
+                  )}
+                </>
               )}
             </section>
           )}
@@ -881,6 +1037,55 @@ export const App = () => {
               </div>
             </div>
           )}
+
+          <section
+            className="growth-panel hud-glass"
+            aria-label="Black hole status"
+          >
+            <div className="player-location">
+              <strong>{SURFACE_LABELS[progress.mode]}</strong>
+              <span>{progress.altitude} m</span>
+            </div>
+            {progress.boosts.length > 0 && (
+              <ul className="active-boosts" aria-label="Active boosts">
+                {progress.boosts.map(({ label, seconds }) => (
+                  <li key={label}>
+                    <span>{label}</span>
+                    <strong>{seconds}s</strong>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="meter-label">
+              <strong>Gravity energy</strong>
+              <span>{progress.energy}%</span>
+            </div>
+            <progress
+              className="energy-meter"
+              value={progress.energy}
+              max={100}
+              aria-label="Gravity energy"
+            />
+            <div className="meter-label">
+              <strong>Mass tier {progress.level}</strong>
+              <span>{progress.growthPercent}%</span>
+            </div>
+            <progress
+              className="growth-meter"
+              value={progress.growthPercent}
+              max={100}
+              aria-label="Mass tier progress"
+            />
+            <p>
+              <span>{progress.holeDiameter.toFixed(1)} m diameter</span>
+              {rules?.debris !== 'none' && (
+                <span>Debris {progress.itemsEaten}</span>
+              )}
+              {(rules ? rules.salvage : !growing) && (
+                <span>Salvage {progress.cargo}</span>
+              )}
+            </p>
+          </section>
 
           <div className="view-controls" aria-label="Camera and gravity field">
             <div
@@ -969,29 +1174,103 @@ export const App = () => {
           )}
 
           {progress.outcome !== 'active' && (
-            <div className="pause-overlay">
+            <div className="pause-overlay result-overlay">
               <section
-                className="pause-panel hud-glass"
+                className="pause-panel hud-glass result-panel"
                 role="dialog"
                 aria-modal={!personalBest && !journeyOpen}
                 aria-labelledby="result-title"
               >
-                <h2 id="result-title">
-                  {cleaning
-                    ? progress.outcome === 'victory'
-                      ? 'City cleaned'
-                      : 'Cleanup incomplete'
-                    : progress.outcome === 'victory'
-                      ? 'City secured'
-                      : 'City Defense failed'}
-                </h2>
-                <p>{rules ? `${rules.title} · ${name}` : name}</p>
+                <header className="result-heading">
+                  <div>
+                    <p className="result-kicker">
+                      {rules?.title ?? 'STANDARD MISSION'} · HARBOR DISTRICT
+                    </p>
+                    <h2 id="result-title">
+                      {cleaning
+                        ? progress.outcome === 'victory'
+                          ? 'City cleaned'
+                          : 'Cleanup incomplete'
+                        : progress.outcome === 'victory'
+                          ? 'City secured'
+                          : 'City Defense failed'}
+                    </h2>
+                  </div>
+                  <span className="result-player">{name}</span>
+                </header>
+                <section
+                  className="result-hero"
+                  data-record={personalBestResult?.kind}
+                >
+                  <svg
+                    className="result-scenery"
+                    viewBox="0 0 640 160"
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M0 104 48 78l42 19 36-49 31 25 36-18 50 42 39-30 47 29 41-56 34 31 38-15 51 39 48-18 39 29v64H0z"
+                      fill="#476a59"
+                      opacity=".54"
+                    />
+                    <path
+                      d="M0 128 65 95l44 30 55-42 45 38 57-26 48 28 56-46 43 40 56-29 47 39 52-28 72 39v32H0z"
+                      fill="#243f34"
+                      opacity=".86"
+                    />
+                    <path
+                      d="M78 127V92h19v35m17 0V79h26v48m15 0V99h24v28m255 0V83h21v44m17 0V69h28v58m17 0V96h22v31"
+                      fill="none"
+                      stroke="#d4c6a4"
+                      strokeWidth="2"
+                      opacity=".62"
+                    />
+                  </svg>
+                  <div className="result-score-block">
+                    <span className="result-score-label">FINAL SCORE</span>
+                    <div className="result-score-line">
+                      <strong
+                        aria-label={`Final score ${progress.score.toLocaleString()}`}
+                      >
+                        <AnimatedScore score={progress.score} />
+                      </strong>
+                      <span>POINTS</span>
+                    </div>
+                  </div>
+                  {!rules && personalBestResult && (
+                    <section
+                      className="personal-best-result"
+                      data-result={personalBestResult.kind}
+                      aria-live="polite"
+                    >
+                      <h3>
+                        {personalBestResult.kind === 'new'
+                          ? 'NEW PERSONAL BEST'
+                          : personalBestResult.kind === 'matched'
+                            ? 'PERSONAL BEST MATCHED'
+                            : `${(
+                                personalBestResult.previousBest -
+                                personalBestResult.score
+                              ).toLocaleString()} POINTS TO YOUR RECORD`}
+                      </h3>
+                      {personalBestResult.kind === 'new' && (
+                        <p>
+                          {personalBestResult.previousBest.toLocaleString()}
+                          {' → '}
+                          {personalBestResult.score.toLocaleString()}
+                          {' · +'}
+                          {(
+                            personalBestResult.score -
+                            personalBestResult.previousBest
+                          ).toLocaleString()}
+                          {' improvement'}
+                        </p>
+                      )}
+                    </section>
+                  )}
+                </section>
                 {rules ? (
                   <dl className="mission-stats result-stats">
-                    <div>
-                      <dt>Final score</dt>
-                      <dd>{progress.score.toLocaleString()}</dd>
-                    </div>
                     <div>
                       <dt>Mission time</dt>
                       <dd>{formatTime(progress.duration)}</dd>
@@ -1043,10 +1322,6 @@ export const App = () => {
                         <dd>{progress.damagedBuildings}</dd>
                       </div>
                       <div>
-                        <dt>Final score</dt>
-                        <dd>{progress.score.toLocaleString()}</dd>
-                      </div>
-                      <div>
                         <dt>Asteroids absorbed</dt>
                         <dd>{progress.intercepted}</dd>
                       </div>
@@ -1066,12 +1341,9 @@ export const App = () => {
                         <div>
                           <dt>Player best</dt>
                           <dd>
-                            {(redditGame
-                              ? (registered?.bestScore ?? 0)
-                              : Math.max(
-                                  progress.score,
-                                  previousScore?.bestScore ?? 0
-                                )
+                            {Math.max(
+                              personalBestScore,
+                              progress.score
                             ).toLocaleString()}
                           </dd>
                         </div>
@@ -1114,6 +1386,12 @@ export const App = () => {
                     ) : (
                       <>
                         <h3>Local leaderboard</h3>
+                        {scores.some(({ id }) => id === runId) && (
+                          <p className="leaderboard-self">
+                            YOUR PLACE · #
+                            {scores.findIndex(({ id }) => id === runId) + 1}
+                          </p>
+                        )}
                         <ol className="leaderboard">
                           {scores.map((entry) => (
                             <li
@@ -1133,6 +1411,26 @@ export const App = () => {
                       </>
                     )}
                   </>
+                )}
+                {!rules && journeyProgress && (
+                  <aside className="result-progression">
+                    <span className="progression-kicker">
+                      {journeyProgress.unlockedCheckpoints >= 30
+                        ? 'JOURNEY COMPLETE'
+                        : `NEXT CHECKPOINT · DAY ${journeyProgress.unlockedCheckpoints + 1}`}
+                    </span>
+                    <strong>
+                      {nextJourneyMilestone
+                        ? `${nextJourneyMilestone.title} · Day ${nextJourneyMilestone.day}`
+                        : 'Grand Summit reached'}
+                    </strong>
+                    <span>
+                      {journeyProgress.currentStreak}-day streak
+                      {nextJourneyMilestone
+                        ? ` · Reward: ${nextJourneyMilestone.reward}`
+                        : ' · All 30 checkpoints unlocked'}
+                    </span>
+                  </aside>
                 )}
                 <div className="result-actions">
                   <button autoFocus onClick={retry} disabled={saving}>
@@ -1173,6 +1471,7 @@ export const App = () => {
               previousScore={personalBest.previousScore}
               newScore={personalBest.newScore}
               muted={audio.muted}
+              volume={audio.effects}
               onToggleSound={() =>
                 applyAudio({ ...audio, muted: !audio.muted })
               }
@@ -1194,6 +1493,7 @@ export const App = () => {
                 }
                 newlyUnlockedMilestones={newlyUnlockedMilestones}
                 muted={audio.muted}
+                volume={audio.effects}
                 onToggleSound={() =>
                   applyAudio({ ...audio, muted: !audio.muted })
                 }

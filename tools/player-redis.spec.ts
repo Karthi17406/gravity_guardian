@@ -118,6 +118,8 @@ test('server calculates points, checks run ownership and updates best and latest
   expect(accepted.status).toBe(200);
   expect(await accepted.json()).toMatchObject({
     score: { garbageScore: 30, asteroidScore: 50, finalScore: 80 },
+    previousBest: 0,
+    personalBest: true,
     profile: {
       bestScore: 80,
       latestScore: 80,
@@ -140,6 +142,8 @@ test('server calculates points, checks run ownership and updates best and latest
     result: standard(2),
   });
   expect(await lower.json()).toMatchObject({
+    previousBest: 80,
+    personalBest: false,
     profile: {
       bestScore: 80,
       latestScore: 20,
@@ -152,8 +156,43 @@ test('server calculates points, checks run ownership and updates best and latest
       totalGamesPlayed: 2,
     },
   });
+  const matchedRun = await (await post('/standard/start')).json();
+  clock += 246000;
+  expect(
+    await (
+      await post('/standard/finish', {
+        ...matchedRun,
+        result: standard(3, true),
+      })
+    ).json()
+  ).toMatchObject({
+    previousBest: 80,
+    personalBest: false,
+    profile: { bestScore: 80, latestScore: 80 },
+  });
+  expect(await (await get('/profile')).json()).toMatchObject({
+    kind: 'registered',
+    profile: { bestScore: 80, playerName: 'Pilot' },
+  });
   expect(await redis.zScore('leaderboard:standard', userId)).toBe(80);
   expect(await redis.zCard('leaderboard:standard')).toBe(1);
+});
+
+test('personal bests are isolated by Reddit user ID even when display names match', async ({
+  userId,
+}) => {
+  let clock = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  const otherUserId = 't2_personal_best_other';
+  const store = createPlayerStore(redis);
+  await store.register(userId, 'Same Name');
+  await store.register(otherUserId, 'Same Name');
+  const { sessionId } = await store.startStandard(userId);
+  clock += 246000;
+  await store.submitStandard(userId, sessionId, standard(3, true));
+
+  expect((await store.getProfile(userId))?.bestScore).toBe(80);
+  expect((await store.getProfile(otherUserId))?.bestScore).toBe(0);
 });
 
 test('daily progress is idempotent and preserves checkpoint unlocks after a missed day', async ({
@@ -196,6 +235,7 @@ test('daily progress is idempotent and preserves checkpoint unlocks after a miss
     unlockedCheckpoints: 2,
     unlockedMilestones: [1],
   });
+  expect(afterBreak.profile.bestScore).toBe(first.profile.bestScore);
 
   clock = Date.UTC(2026, 0, 6, 12);
   expect((await store.getProfile(userId))?.journey).toMatchObject({
