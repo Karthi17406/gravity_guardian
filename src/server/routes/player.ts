@@ -1,6 +1,7 @@
 import { Hono, type HonoRequest } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { context, redis } from '@devvit/web/server';
+import { createDailyStore } from '../game/dailyStore';
 import type { PlayerIdentity } from '../../shared/player';
 import {
   checkedName,
@@ -10,6 +11,7 @@ import {
 
 export const player = new Hono();
 const store = createPlayerStore(redis);
+const daily = createDailyStore(redis);
 const readBody = (request: HonoRequest) =>
   request.json<unknown>().catch(() => {
     throw new GameDataError(400, 'result', 'Invalid request.');
@@ -68,6 +70,10 @@ player.post('/profile', async (c) => {
   return c.json(await store.register(id, name));
 });
 
+player.post('/profile/guidance/start', async (c) =>
+  c.json(await store.beginFirstGameplayGuidance(signedIn()))
+);
+
 player.post('/standard/start', async (c) =>
   c.json(await store.startStandard(signedIn()))
 );
@@ -89,3 +95,34 @@ player.post('/standard/finish', async (c) => {
 player.get('/standard/leaderboard', async (c) =>
   c.json(await store.getLeaderboard('standard', context.userId))
 );
+
+player.get('/daily', async (c) => c.json(await daily.today(context.userId)));
+
+player.get('/daily/history', async (c) =>
+  c.json(await daily.history(signedIn()))
+);
+
+player.post('/daily/start', async (c) => {
+  const id = signedIn();
+  if (!(await store.getProfile(id)))
+    throw new GameDataError(
+      409,
+      'profile',
+      'Create your player profile first.'
+    );
+  return c.json(await daily.start(id));
+});
+
+player.post('/daily/finish', async (c) => {
+  const id = signedIn();
+  const input = await readBody(c.req);
+  if (
+    !input ||
+    typeof input !== 'object' ||
+    !('sessionId' in input) ||
+    typeof input.sessionId !== 'string' ||
+    !('result' in input)
+  )
+    throw new GameDataError(400, 'result', 'The daily result is missing.');
+  return c.json(await daily.finish(id, input.sessionId, input.result));
+});

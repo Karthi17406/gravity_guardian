@@ -1,12 +1,24 @@
 import { modeOrder, modes, type GameMode } from './gameModes';
+import type { DailyChallenge, DailyResult } from '../shared/dailyChallenge';
+import { DailyChallengeCard } from './dailyChallengeCard';
 
 export const GameModeMenu = ({
   selected,
+  dailySelected,
+  challenge,
+  dailyResult,
+  dailyResultsUnavailable,
+  onDailyHistory,
   onPlay,
   onClose,
 }: {
   selected: GameMode;
-  onPlay: (mode: GameMode) => void;
+  dailySelected: boolean;
+  challenge: DailyChallenge;
+  dailyResult: DailyResult | null;
+  dailyResultsUnavailable: boolean;
+  onDailyHistory: (() => Promise<DailyResult[]>) | undefined;
+  onPlay: (mode: GameMode, dailyChallenge?: boolean) => void;
   onClose: () => void;
 }) => (
   <div className="pause-overlay mode-select-overlay">
@@ -25,6 +37,14 @@ export const GameModeMenu = ({
           Back
         </button>
       </header>
+      <DailyChallengeCard
+        challenge={challenge}
+        result={dailyResult}
+        resultsUnavailable={dailyResultsUnavailable}
+        selected={dailySelected}
+        onPlay={() => onPlay('cleaner', true)}
+        onHistory={onDailyHistory}
+      />
       <div className="mode-grid">
         {modeOrder.map((id) => {
           const { title, description, objective, difficulty } = modes[id];
@@ -32,7 +52,7 @@ export const GameModeMenu = ({
             <article
               key={id}
               className="mode-card"
-              data-selected={id === selected}
+              data-selected={!dailySelected && id === selected}
             >
               <img
                 src={`./mode-previews/${id}.webp`}
@@ -47,6 +67,7 @@ export const GameModeMenu = ({
                 <div className="mode-action">
                   <span>{difficulty}</span>
                   <button
+                    type="button"
                     aria-label={`Play ${title}`}
                     onClick={() => onPlay(id)}
                   >

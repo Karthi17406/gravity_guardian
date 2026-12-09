@@ -1,17 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { redis } from '@devvit/web/server';
 import type {
-  JourneyProgress,
   LeaderboardRow,
   PlayerProfile,
   ScoreBreakdown,
   StandardLeaderboard,
 } from '../../shared/player';
-import {
-  advanceJourney,
-  emptyJourney,
-  visibleJourney,
-} from '../../shared/journey';
 import { checkStandardResult } from './standardResult';
 
 type Database = Pick<
@@ -23,6 +17,7 @@ type Run = { owner: string; issuedAt: number; completed: boolean };
 export type RankedMode = 'standard';
 
 const playerKey = (id: string) => `player:${id}`;
+const guidanceClaimKey = (id: string) => `player:${id}:guidance-claimed`;
 const leaderboardKey = (mode: RankedMode) => `leaderboard:${mode}`;
 const runKey = (id: string) => `run:standard:${id}`;
 const sessionLifetime = 6 * 60 * 60 * 1000;
@@ -39,48 +34,6 @@ const integerFields = [
   'totalAsteroidsCaptured',
   'totalGamesPlayed',
 ] satisfies (keyof PlayerProfile)[];
-
-const milestoneDays = [1, 3, 5, 7, 15, 20, 30];
-const nonnegativeInteger = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-
-const parseJourney = (value: unknown): JourneyProgress => {
-  if (value === undefined) return emptyJourney();
-  if (
-    !value ||
-    typeof value !== 'object' ||
-    !('currentStreak' in value) ||
-    !nonnegativeInteger(value.currentStreak) ||
-    !('longestStreak' in value) ||
-    !nonnegativeInteger(value.longestStreak) ||
-    !('unlockedCheckpoints' in value) ||
-    !nonnegativeInteger(value.unlockedCheckpoints) ||
-    value.unlockedCheckpoints > 30 ||
-    !('lastCompletedDay' in value) ||
-    (value.lastCompletedDay !== null &&
-      (typeof value.lastCompletedDay !== 'string' ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(value.lastCompletedDay))) ||
-    !('unlockedMilestones' in value) ||
-    !Array.isArray(value.unlockedMilestones) ||
-    value.unlockedMilestones.some(
-      (day: unknown) =>
-        typeof day !== 'number' || !milestoneDays.includes(day)
-    )
-  )
-    throw new Error('Invalid stored player journey');
-  const unlockedMilestones = value.unlockedMilestones.filter(
-    (day: unknown): day is number => typeof day === 'number'
-  );
-  return {
-    currentStreak: value.currentStreak,
-    longestStreak: value.longestStreak,
-    lastCompletedDay: value.lastCompletedDay,
-    unlockedCheckpoints: value.unlockedCheckpoints,
-    unlockedMilestones: [...new Set(unlockedMilestones)].sort(
-      (a, b) => a - b
-    ),
-  };
-};
 
 const publicProfile = ({
   redditUserId: _owner,
@@ -124,7 +77,15 @@ const parseProfile = (
     totalAsteroidsCaptured = 0,
     totalGamesPlayed = 0,
   ] = counters;
-  const journey = parseJourney(fields.get('journey'));
+  const savedGuidanceState = fields.get('firstGameplayGuidanceSeen');
+  let firstGameplayGuidanceSeen: boolean;
+  if (savedGuidanceState === undefined)
+    firstGameplayGuidanceSeen =
+      totalGamesPlayed > 0 || value.lastPlayedAt !== null;
+  else if (typeof savedGuidanceState === 'boolean')
+    firstGameplayGuidanceSeen =
+      savedGuidanceState || totalGamesPlayed > 0 || value.lastPlayedAt !== null;
+  else throw new Error('Invalid stored gameplay guidance state');
   return {
     redditUserId: id,
     playerName: value.playerName,
@@ -139,7 +100,7 @@ const parseProfile = (
     totalGarbageCollected,
     totalAsteroidsCaptured,
     totalGamesPlayed,
-    journey,
+    firstGameplayGuidanceSeen,
   };
 };
 
@@ -195,7 +156,6 @@ const tally = (
   time: number
 ): StoredProfile => {
   const record = score.finalScore > profile.bestScore;
-  const { journey } = advanceJourney(profile.journey, time);
   return {
     ...profile,
     latestScore: score.finalScore,
@@ -210,7 +170,6 @@ const tally = (
       profile.totalAsteroidsCaptured + score.asteroidsCaptured,
     totalGamesPlayed: profile.totalGamesPlayed + 1,
     lastPlayedAt: new Date(time).toISOString(),
-    journey,
   };
 };
 
@@ -231,12 +190,60 @@ export const createPlayerStore = (db: Database, now = () => Date.now()) => {
   return {
     async getProfile(id: string) {
       const profile = await lookup(id);
-      return profile
-        ? {
-            ...publicProfile(profile),
-            journey: visibleJourney(profile.journey, now()),
+      return profile ? publicProfile(profile) : null;
+    },
+    async beginFirstGameplayGuidance(id: string) {
+      const key = playerKey(id);
+      const current = await lookup(id);
+      if (!current)
+        throw new GameDataError(
+          409,
+          'profile',
+          'Create your player profile first.'
+        );
+      if (current.firstGameplayGuidanceSeen)
+        return { profile: publicProfile(current), showGuidance: false };
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const transaction = await db.watch(key);
+        let stage: 'watching' | 'queued' | 'executed' = 'watching';
+        try {
+          const stored = await db.get(key);
+          const profile = parseProfile(id, stored);
+          if (!profile)
+            throw new GameDataError(
+              409,
+              'profile',
+              'Create your player profile first.'
+            );
+          if (profile.firstGameplayGuidanceSeen)
+            return { profile: publicProfile(profile), showGuidance: false };
+
+          const updated = { ...profile, firstGameplayGuidanceSeen: true };
+          await transaction.multi();
+          stage = 'queued';
+          await transaction.set(key, JSON.stringify(updated));
+          stage = 'executed';
+          let result: unknown;
+          try {
+            result = await transaction.exec();
+          } catch (error) {
+            if ((await db.get(key)) !== stored) continue;
+            throw error;
           }
-        : null;
+          if (!Array.isArray(result) || !result.length) continue;
+          if (result[0] !== 'OK')
+            throw new Error('Invalid Redis guidance transaction response');
+          const claim = await db.set(guidanceClaimKey(id), '1', { nx: true });
+          if (claim === 'OK')
+            return { profile: publicProfile(updated), showGuidance: true };
+          if (claim) throw new Error('Invalid Redis guidance claim response');
+          return { profile: publicProfile(updated), showGuidance: false };
+        } finally {
+          if (stage === 'watching') await transaction.unwatch();
+          if (stage === 'queued') await transaction.discard();
+        }
+      }
+      throw new GameDataError(503, 'busy', 'Saving is busy. Try again.');
     },
     async register(id: string, name: string) {
       const profile: StoredProfile = {
@@ -251,9 +258,9 @@ export const createPlayerStore = (db: Database, now = () => Date.now()) => {
         totalGarbageCollected: 0,
         totalAsteroidsCaptured: 0,
         totalGamesPlayed: 0,
+        firstGameplayGuidanceSeen: false,
         registeredAt: new Date(now()).toISOString(),
         lastPlayedAt: null,
-        journey: emptyJourney(),
       };
       await db.set(playerKey(id), JSON.stringify(profile), { nx: true });
       return publicProfile(await requireProfile(id));
@@ -310,10 +317,6 @@ export const createPlayerStore = (db: Database, now = () => Date.now()) => {
           const updated = tally(profile, score, at);
           const record =
             !profile.totalGamesPlayed || updated.bestScore > profile.bestScore;
-          const newlyUnlockedMilestones = updated.journey.unlockedMilestones
-            .filter(
-              (day) => !profile.journey.unlockedMilestones.includes(day)
-            );
           await transaction.multi();
           stage = 'queued';
           await transaction.set(profileKey, JSON.stringify(updated));
@@ -355,7 +358,6 @@ export const createPlayerStore = (db: Database, now = () => Date.now()) => {
             profile: publicProfile(updated),
             previousBest: profile.bestScore,
             personalBest: score.finalScore > profile.bestScore,
-            newlyUnlockedMilestones,
           };
         } finally {
           if (stage === 'watching') await transaction.unwatch();

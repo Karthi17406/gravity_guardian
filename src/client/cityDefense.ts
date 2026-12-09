@@ -1,3 +1,4 @@
+import { CLEANER_POINTS } from '../shared/cityCleaner.ts';
 import {
   RESCUE_SECONDS,
   STANDARD_POINTS,
@@ -832,6 +833,19 @@ export const createCityDefense = (
     get outcome() {
       return outcome;
     },
+    guidanceMeteorPosition(from: THREE.Vector3) {
+      let nearest: Meteor | undefined;
+      let nearestDistance = Infinity;
+      for (const meteor of meteors) {
+        if (!meteor.body.visible || !meteor.target || meteor.absorbing) continue;
+        const distance = from.distanceToSquared(meteor.body.position);
+        if (distance >= nearestDistance) continue;
+        nearest = meteor;
+        nearestDistance = distance;
+      }
+      return nearest?.body.position;
+    },
+    finish,
     movementEffect(
       point: THREE.Vector3,
       contact: boolean,
@@ -857,7 +871,7 @@ export const createCityDefense = (
     collect(point: THREE.Vector3) {
       const awarded = standardScoring
         ? STANDARD_POINTS.garbage
-        : 50 * scoreMultiplier;
+        : CLEANER_POINTS * scoreMultiplier;
       score += awarded;
       if (allowSalvage) cargo = Math.min(5, cargo + 1);
       energy = Math.min(100, energy + 16);

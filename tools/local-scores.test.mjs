@@ -9,6 +9,7 @@ const openBrowserStorage = () => {
     getItem: (key) => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
   };
+  return values;
 };
 
 test('the standalone player, latest score and higher personal best survive reloads', async () => {
@@ -57,6 +58,7 @@ test('existing scores in the current scoring format survive the storage change',
   assert.equal(game.readLocalScore('Karthi').bestScore, 120);
   assert.equal(game.readLocalScore('Karthi').latestScore, null);
   const playerId = game.rememberLocalName('Karthi');
+  assert.equal(game.markLocalGameplayGuidanceSeen(playerId), false);
   game.saveScore(
     { id: 'new-run', name: 'Karthi', score: 20, duration: 245 },
     playerId
@@ -69,30 +71,39 @@ test('existing scores in the current scoring format survive the storage change',
   assert.equal(game.readLocalScore('Karthi').bestScore, 120);
 });
 
-test('standalone journey uses a stable local id and persists one increment per day', async () => {
-  openBrowserStorage();
-  let game = await reload();
-  const first = game.completeLocalMission(Date.UTC(2026, 0, 1, 12));
-  const repeated = game.completeLocalMission(Date.UTC(2026, 0, 1, 18));
-  assert.equal(first.playerId, repeated.playerId);
-  assert.equal(first.journey.currentStreak, 1);
-  assert.equal(repeated.journey.currentStreak, 1);
-
-  game.rememberLocalName('A different display name');
-  game = await reload();
-  const nextDay = game.completeLocalMission(Date.UTC(2026, 0, 2, 12));
-  assert.equal(nextDay.playerId, first.playerId);
-  assert.equal(nextDay.journey.currentStreak, 2);
-  assert.equal(game.readLocalJourney().unlockedCheckpoints, 2);
-
-  game = await reload();
-  assert.equal(
-    game.readLocalJourney(Date.UTC(2026, 0, 4, 12)).currentStreak,
-    0
+test('legacy local saves discard mountain journey data without losing player records', async () => {
+  const storage = openBrowserStorage();
+  storage.set(
+    'gravityGuardianLocal.v1',
+    JSON.stringify({
+      localPlayerId: 'local-nova',
+      currentPlayer: 'Nova',
+      scores: [],
+      players: [
+        {
+          playerId: 'local-nova-player',
+          name: 'Nova',
+          bestScore: 1200,
+          latestScore: 1200,
+          latestRunId: 'previous-run',
+          firstGameplayGuidanceSeen: true,
+        },
+      ],
+      journey: {
+        currentStreak: 7,
+        longestStreak: 7,
+        lastCompletedDay: '2026-12-08',
+        unlockedCheckpoints: 7,
+        unlockedMilestones: [1, 3, 5, 7],
+      },
+    })
   );
+  const game = await reload();
+  assert.equal(game.readLocalName(), 'Nova');
+  assert.equal(game.readLocalPersonalBest('Nova').bestScore, 1200);
   assert.equal(
-    game.readLocalJourney(Date.UTC(2026, 0, 4, 12)).unlockedCheckpoints,
-    2
+    'journey' in JSON.parse(storage.get('gravityGuardianLocal.v1')),
+    false
   );
 });
 
@@ -138,12 +149,25 @@ test('standalone personal best handles first, lower, matching and higher scores 
   assert.equal(game.readLocalPersonalBest('Orion').bestScore, 1200);
   assert.equal(game.readLocalPersonalBest('Nova').bestScore, 3000);
   game.rememberLocalName('Nova');
-  game.completeLocalMission(Date.UTC(2026, 0, 1, 12));
-  game.completeLocalMission(Date.UTC(2026, 0, 2, 12));
   assert.equal(game.readLocalPersonalBest('Nova').bestScore, 3000);
 
   game = await reload();
   assert.equal(game.readLocalPersonalBest('Nova').bestScore, 3000);
   assert.equal(game.readLocalPersonalBest('Nova').playerId, novaId);
   assert.equal(game.readLocalPersonalBest('Orion').bestScore, 1200);
+});
+
+test('first-game guidance is persisted once per stable local player ID', async () => {
+  openBrowserStorage();
+  let game = await reload();
+  const novaId = game.rememberLocalName('Nova');
+
+  assert.equal(game.markLocalGameplayGuidanceSeen(novaId), true);
+
+  game = await reload();
+  assert.equal(game.markLocalGameplayGuidanceSeen(novaId), false);
+
+  const orionId = game.rememberLocalName('Orion');
+  assert.notEqual(orionId, novaId);
+  assert.equal(game.markLocalGameplayGuidanceSeen(orionId), true);
 });

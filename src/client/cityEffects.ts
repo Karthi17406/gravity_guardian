@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SCORE_BOOST } from '../shared/cityCleaner';
 
 export type ImpactForecast = { x: number; z: number; seconds: number };
 type Boost = 'Mass boost' | 'Energy boost' | 'Magnet boost' | 'Score ×2';
@@ -7,7 +8,7 @@ const boosts: { label: Boost; color: number; duration: number }[] = [
   { label: 'Mass boost', color: 0xb58aff, duration: 12 },
   { label: 'Energy boost', color: 0x65dfef, duration: 0 },
   { label: 'Magnet boost', color: 0xffb96a, duration: 15 },
-  { label: 'Score ×2', color: 0x8cf4ac, duration: 16 },
+  { label: 'Score ×2', color: 0x8cf4ac, duration: SCORE_BOOST.seconds },
 ];
 
 export const createCityEffects = (

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { DailyChallenge, DailyEvidence, DailyOverview, DailyResult } from '../shared/dailyChallenge';
 import type {
   PlayerIdentity,
   PlayerProfile,
@@ -61,6 +62,11 @@ export const profileRequest = (signal?: AbortSignal) =>
   request<PlayerIdentity>('/profile', undefined, signal);
 export const registerPlayer = (name: string) =>
   request<PlayerProfile>('/profile', { name });
+export const beginFirstGameplayGuidance = () =>
+  request<{ profile: PlayerProfile; showGuidance: boolean }>(
+    '/profile/guidance/start',
+    {}
+  );
 export const startStandard = () =>
   request<{ sessionId: string }>('/standard/start', {});
 export const saveStandard = (sessionId: string, result: RunEvidence) =>
@@ -69,7 +75,6 @@ export const saveStandard = (sessionId: string, result: RunEvidence) =>
     score: ScoreBreakdown;
     previousBest: number;
     personalBest: boolean;
-    newlyUnlockedMilestones: number[];
   }>(
     '/standard/finish',
     { sessionId, result },
@@ -78,6 +83,13 @@ export const saveStandard = (sessionId: string, result: RunEvidence) =>
   );
 export const loadLeaderboard = () =>
   request<StandardLeaderboard>('/standard/leaderboard');
+export const loadDaily = (signal?: AbortSignal) =>
+  request<DailyOverview>('/daily', undefined, signal);
+export const loadDailyHistory = () => request<DailyResult[]>('/daily/history');
+export const startDaily = () =>
+  request<{ challenge: DailyChallenge; sessionId: string }>('/daily/start', {});
+export const saveDaily = (sessionId: string, result: DailyEvidence) =>
+  request<DailyResult>('/daily/finish', { sessionId, result }, undefined, true);
 export const signInToReddit = () =>
   void import('@devvit/web/client').then(({ showLoginPrompt }) =>
     showLoginPrompt()

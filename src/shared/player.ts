@@ -2,14 +2,6 @@ import type { standardScore } from './standardGame';
 
 export type ScoreBreakdown = ReturnType<typeof standardScore>;
 
-export type JourneyProgress = {
-  currentStreak: number;
-  longestStreak: number;
-  lastCompletedDay: string | null;
-  unlockedCheckpoints: number;
-  unlockedMilestones: number[];
-};
-
 export type PlayerProfile = {
   playerName: string;
   bestScore: number;
@@ -21,9 +13,9 @@ export type PlayerProfile = {
   totalGarbageCollected: number;
   totalAsteroidsCaptured: number;
   totalGamesPlayed: number;
+  firstGameplayGuidanceSeen: boolean;
   registeredAt: string;
   lastPlayedAt: string | null;
-  journey: JourneyProgress;
 };
 
 export type PlayerIdentity =

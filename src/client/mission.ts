@@ -1,8 +1,9 @@
+import { SHRINKING_BLACK_HOLE } from '../shared/dailyChallenge.ts';
 import type { DefenseProgress } from './cityDefense';
 import type { ExtraMode } from './gameModes';
 
 import { CLEANUP_SECONDS, WARNING_SECONDS } from '../shared/standardGame.ts';
-export { CLEANUP_SECONDS, WARNING_SECONDS };
+export { CLEANUP_SECONDS, WARNING_SECONDS, SHRINKING_BLACK_HOLE };
 export const START_RADIUS = 0.52;
 const LARGE_LEVEL_MAX = 2.7;
 const thresholds = [START_RADIUS, 0.8, 1.12, 1.48, LARGE_LEVEL_MAX];
@@ -10,12 +11,23 @@ const thresholds = [START_RADIUS, 0.8, 1.12, 1.48, LARGE_LEVEL_MAX];
 export type MissionPhase =
   'CLEANING' | 'WARNING' | 'RESCUE' | 'VICTORY' | 'GAME_OVER';
 
-export const createMission = (rules?: ExtraMode) => {
+type MissionOptions = { shrinkingBlackHole?: boolean };
+
+export const createMission = (
+  rules?: ExtraMode,
+  { shrinkingBlackHole = false }: MissionOptions = {}
+) => {
   let elapsed = 0;
   let phase: MissionPhase = rules?.meteors ? 'RESCUE' : 'CLEANING';
   let radius = rules?.radius ?? START_RADIUS;
+  const startingRadius = radius;
+  const minimumRadius = Math.min(
+    startingRadius,
+    SHRINKING_BLACK_HOLE.minimumRadius
+  );
   let targetRadius = radius;
   let items = 0;
+  let challengeFailed = false;
 
   const seconds = () =>
     Math.max(
@@ -37,6 +49,9 @@ export const createMission = (rules?: ExtraMode) => {
     get seconds() {
       return seconds();
     },
+    get challengeFailed() {
+      return challengeFailed;
+    },
     advance(seconds: number, animationDelta = seconds) {
       if (phase === 'VICTORY' || phase === 'GAME_OVER') return;
       if (!rules) {
@@ -44,9 +59,25 @@ export const createMission = (rules?: ExtraMode) => {
         if (elapsed >= CLEANUP_SECONDS + WARNING_SECONDS) phase = 'RESCUE';
         else if (elapsed >= CLEANUP_SECONDS) phase = 'WARNING';
       }
-      if (phase === 'CLEANING' || phase === 'RESCUE')
+      if (shrinkingBlackHole)
+        targetRadius = Math.max(
+          minimumRadius,
+          targetRadius -
+            SHRINKING_BLACK_HOLE.shrinkPerSecond * Math.max(0, seconds)
+        );
+      if (phase === 'CLEANING' || phase === 'RESCUE' || shrinkingBlackHole)
         radius +=
           (targetRadius - radius) * (1 - Math.exp(-12 * animationDelta));
+      if (
+        shrinkingBlackHole &&
+        targetRadius <= minimumRadius &&
+        radius <= minimumRadius + 0.002
+      ) {
+        radius = minimumRadius;
+        targetRadius = minimumRadius;
+        challengeFailed = true;
+        phase = 'GAME_OVER';
+      }
     },
     collect(growth: number) {
       if (
@@ -55,12 +86,24 @@ export const createMission = (rules?: ExtraMode) => {
       )
         return false;
       items += 1;
-      targetRadius += growth / (1 + Math.max(0, targetRadius - 1) * 1.8);
+      const restored = growth / (1 + Math.max(0, targetRadius - 1) * 1.8);
+      targetRadius = shrinkingBlackHole
+        ? Math.min(
+            startingRadius,
+            targetRadius + restored * SHRINKING_BLACK_HOLE.absorptionRestore
+          )
+        : targetRadius + restored;
       return true;
     },
     absorb(growth: number) {
       if (phase !== 'RESCUE') return;
-      targetRadius += growth / (1 + Math.max(0, targetRadius - 1.5) * 1.05);
+      const restored = growth / (1 + Math.max(0, targetRadius - 1.5) * 1.05);
+      targetRadius = shrinkingBlackHole
+        ? Math.min(
+            startingRadius,
+            targetRadius + restored * SHRINKING_BLACK_HOLE.absorptionRestore
+          )
+        : targetRadius + restored;
     },
     finish(outcome: DefenseProgress['outcome']) {
       if (outcome === 'active' || (!rules && phase !== 'RESCUE')) return;
@@ -76,12 +119,29 @@ export const createMission = (rules?: ExtraMode) => {
         phase,
         itemsEaten: items,
         level,
-        growthPercent: Math.min(
-          100,
-          Math.round((100 * (radius - low)) / (high - low))
-        ),
+        growthPercent:
+          high > low
+            ? Math.max(
+                0,
+                Math.min(100, Math.round((100 * (radius - low)) / (high - low)))
+              )
+            : 0,
         phaseSeconds: seconds(),
         holeDiameter: radius * 2,
+        challenge: shrinkingBlackHole
+          ? {
+              modifier: SHRINKING_BLACK_HOLE.label,
+              currentRadius: radius,
+              startingRadius,
+              minimumRadius,
+              critical:
+                radius <=
+                minimumRadius +
+                  (startingRadius - minimumRadius) *
+                    SHRINKING_BLACK_HOLE.criticalFraction,
+              failed: challengeFailed,
+            }
+          : null,
       };
     },
   };

@@ -1,10 +1,3 @@
-import {
-  advanceJourney,
-  emptyJourney,
-  visibleJourney,
-} from '../shared/journey.ts';
-import type { JourneyProgress } from '../shared/player';
-
 export type ScoreEntry = {
   id: string;
   name: string;
@@ -18,6 +11,7 @@ type LocalScore = {
   bestScore: number;
   latestScore: number | null;
   latestRunId: string | null;
+  firstGameplayGuidanceSeen: boolean;
 };
 
 const SCORE_KEY = 'gravityGuardianScores.v2';
@@ -30,7 +24,6 @@ type LocalSave = {
   currentPlayer: string;
   scores: ScoreEntry[];
   players: LocalScore[];
-  journey: JourneyProgress;
 };
 
 const createLocalPlayerId = () =>
@@ -42,7 +35,6 @@ let session: LocalSave = {
   currentPlayer: '',
   scores: [],
   players: [],
-  journey: emptyJourney(),
 };
 
 const nameKey = (name: string) => name.trim().normalize('NFC').toLowerCase();
@@ -67,7 +59,11 @@ const isScore = (value: unknown): value is ScoreEntry =>
 
 const isLocalScore = (
   value: unknown
-): value is Omit<LocalScore, 'playerId'> & { playerId?: string } =>
+): value is
+  Omit<LocalScore, 'playerId' | 'firstGameplayGuidanceSeen'> & {
+    playerId?: string;
+    firstGameplayGuidanceSeen?: boolean;
+  } =>
   typeof value === 'object' &&
   value !== null &&
   'name' in value &&
@@ -77,7 +73,9 @@ const isLocalScore = (
   'latestScore' in value &&
   (value.latestScore === null || validScore(value.latestScore)) &&
   'latestRunId' in value &&
-  (value.latestRunId === null || typeof value.latestRunId === 'string');
+  (value.latestRunId === null || typeof value.latestRunId === 'string') &&
+  (!('firstGameplayGuidanceSeen' in value) ||
+    typeof value.firstGameplayGuidanceSeen === 'boolean');
 
 const normalizeLocalScore = (value: unknown): LocalScore | undefined => {
   if (!isLocalScore(value)) return;
@@ -87,32 +85,12 @@ const normalizeLocalScore = (value: unknown): LocalScore | undefined => {
       typeof value.playerId === 'string' && value.playerId.length > 0
         ? value.playerId
         : createLocalPlayerId(),
+    firstGameplayGuidanceSeen:
+      value.firstGameplayGuidanceSeen === true ||
+      value.latestScore !== null ||
+      value.bestScore > 0,
   };
 };
-
-const nonnegativeInteger = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-
-const isJourney = (value: unknown): value is JourneyProgress =>
-  typeof value === 'object' &&
-  value !== null &&
-  'currentStreak' in value &&
-  nonnegativeInteger(value.currentStreak) &&
-  'longestStreak' in value &&
-  nonnegativeInteger(value.longestStreak) &&
-  'lastCompletedDay' in value &&
-  (value.lastCompletedDay === null ||
-    (typeof value.lastCompletedDay === 'string' &&
-      /^\d{4}-\d{2}-\d{2}$/.test(value.lastCompletedDay))) &&
-  'unlockedCheckpoints' in value &&
-  nonnegativeInteger(value.unlockedCheckpoints) &&
-  value.unlockedCheckpoints <= 30 &&
-  'unlockedMilestones' in value &&
-  Array.isArray(value.unlockedMilestones) &&
-  value.unlockedMilestones.every(
-    (day: unknown) =>
-      typeof day === 'number' && [1, 3, 5, 7, 15, 20, 30].includes(day)
-  );
 
 export const rankScores = (scores: readonly ScoreEntry[]) => {
   const unique = new Map<string, ScoreEntry>();
@@ -147,7 +125,7 @@ const readSave = (): LocalSave => {
             .map(normalizeLocalScore)
             .filter((entry): entry is LocalScore => entry !== undefined)
         : [];
-    return {
+    const migrated: LocalSave = {
       localPlayerId:
         'localPlayerId' in saved && typeof saved.localPlayerId === 'string'
           ? saved.localPlayerId
@@ -155,11 +133,9 @@ const readSave = (): LocalSave => {
       currentPlayer,
       scores,
       players,
-      journey:
-        'journey' in saved && isJourney(saved.journey)
-          ? saved.journey
-          : emptyJourney(),
     };
+    if ('journey' in saved) commit(migrated);
+    return migrated;
   }
 
   // Recover the previous browser save, including bests outside the leaderboard.
@@ -178,6 +154,7 @@ const readSave = (): LocalSave => {
       bestScore: Math.max(previous?.bestScore ?? 0, score),
       latestScore: null,
       latestRunId: null,
+      firstGameplayGuidanceSeen: true,
     });
   };
   for (const { name, score } of scores) addBest(name, score);
@@ -194,7 +171,6 @@ const readSave = (): LocalSave => {
     currentPlayer,
     scores,
     players: [...players.values()],
-    journey: emptyJourney(),
   };
 };
 
@@ -213,8 +189,6 @@ const commit = (save: LocalSave) => {
 
 export const readLocalName = () => currentSave().currentPlayer;
 export const readScores = () => currentSave().scores;
-export const readLocalJourney = (time = Date.now()) =>
-  visibleJourney(currentSave().journey, time);
 export const readLocalPersonalBest = (name = '') => {
   const saved = currentSave();
   const playerName = name.trim() || saved.currentPlayer;
@@ -262,6 +236,7 @@ export const rememberLocalName = (name: string) => {
       bestScore: 0,
       latestScore: null,
       latestRunId: null,
+      firstGameplayGuidanceSeen: false,
     };
   const players = previous
     ? saved.players
@@ -274,15 +249,20 @@ export const rememberLocalName = (name: string) => {
   return player.playerId;
 };
 
-export const completeLocalMission = (time = Date.now()) => {
+export const markLocalGameplayGuidanceSeen = (playerId: string) => {
   const saved = currentSave();
-  const advanced = advanceJourney(saved.journey, time);
-  if (advanced.journey !== saved.journey)
-    commit({ ...saved, journey: advanced.journey });
-  return {
-    ...advanced,
-    playerId: saved.localPlayerId,
-  };
+  const player = saved.players.find((entry) => entry.playerId === playerId);
+  if (!player) throw new Error('Local player identity is unavailable.');
+  if (player.firstGameplayGuidanceSeen) return false;
+  commit({
+    ...saved,
+    players: saved.players.map((entry) =>
+      entry.playerId === playerId
+        ? { ...entry, firstGameplayGuidanceSeen: true }
+        : entry
+    ),
+  });
+  return true;
 };
 
 export const saveScore = (result: ScoreEntry, playerId: string) => {
@@ -303,6 +283,7 @@ export const saveScore = (result: ScoreEntry, playerId: string) => {
     bestScore: Math.max(previous?.bestScore ?? 0, result.score),
     latestScore: result.score,
     latestRunId: result.id,
+    firstGameplayGuidanceSeen: previous.firstGameplayGuidanceSeen,
   };
   const scores = rankScores([...saved.scores, result]);
   commit({
