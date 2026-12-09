@@ -195,83 +195,58 @@ test('personal bests are isolated by Reddit user ID even when display names matc
   expect((await store.getProfile(otherUserId))?.bestScore).toBe(0);
 });
 
-test('daily progress is idempotent and preserves checkpoint unlocks after a missed day', async ({
+test('first-game guidance is claimed once per Reddit identity, including concurrent starts', async ({
   userId,
 }) => {
-  let clock = Date.UTC(2026, 0, 1, 12);
-  vi.spyOn(Date, 'now').mockImplementation(() => clock);
   const store = createPlayerStore(redis);
-  await store.register(userId, 'Trailblazer');
+  const profile = await store.register(userId, 'First Pilot');
+  expect(profile.firstGameplayGuidanceSeen).toBe(false);
 
-  const complete = async () => {
-    const { sessionId } = await store.startStandard(userId);
-    clock += 246000;
-    return store.submitStandard(userId, sessionId, standard(1));
-  };
+  const starts = await Promise.all([
+    store.beginFirstGameplayGuidance(userId),
+    store.beginFirstGameplayGuidance(userId),
+  ]);
+  expect(starts.filter(({ showGuidance }) => showGuidance)).toHaveLength(1);
+  expect((await store.getProfile(userId))?.firstGameplayGuidanceSeen).toBe(
+    true
+  );
+  expect(
+    (await store.beginFirstGameplayGuidance(userId)).showGuidance
+  ).toBe(false);
 
-  const first = await complete();
-  expect(first.profile.journey).toMatchObject({
-    currentStreak: 1,
-    longestStreak: 1,
-    unlockedCheckpoints: 1,
-    unlockedMilestones: [1],
-  });
-  const sameDay = await complete();
-  expect(sameDay.profile.journey.currentStreak).toBe(1);
-
-  clock = Date.UTC(2026, 0, 2, 12);
-  const secondDay = await complete();
-  expect(secondDay.profile.journey).toMatchObject({
-    currentStreak: 2,
-    longestStreak: 2,
-    unlockedCheckpoints: 2,
-  });
-
-  clock = Date.UTC(2026, 0, 4, 12);
-  const afterBreak = await complete();
-  expect(afterBreak.profile.journey).toMatchObject({
-    currentStreak: 1,
-    longestStreak: 2,
-    unlockedCheckpoints: 2,
-    unlockedMilestones: [1],
-  });
-  expect(afterBreak.profile.bestScore).toBe(first.profile.bestScore);
-
-  clock = Date.UTC(2026, 0, 6, 12);
-  expect((await store.getProfile(userId))?.journey).toMatchObject({
-    currentStreak: 0,
-    longestStreak: 2,
-    unlockedCheckpoints: 2,
-    unlockedMilestones: [1],
-  });
+  const otherUserId = `${userId}_other`;
+  await store.register(otherUserId, 'First Pilot');
+  expect(
+    (await store.beginFirstGameplayGuidance(otherUserId)).showGuidance
+  ).toBe(true);
 });
 
-test('simultaneous valid missions can only add one checkpoint for the same day', async ({
+test('legacy journey data is ignored and removed when a profile is next saved', async ({
   userId,
 }) => {
-  let clock = Date.UTC(2026, 0, 1, 12);
+  let clock = Date.now();
   vi.spyOn(Date, 'now').mockImplementation(() => clock);
   const store = createPlayerStore(redis);
-  await store.register(userId, 'Trailblazer');
-  const runs = await Promise.all([
-    store.startStandard(userId),
-    store.startStandard(userId),
-  ]);
-  const results = await Promise.all(
-    runs.map(async ({ sessionId }) => {
-      clock += 246000;
-      return store.submitStandard(userId, sessionId, standard(1));
-    })
+  await store.register(userId, 'Pilot');
+  const key = `player:${userId}`;
+  const stored = JSON.parse((await redis.get(key)) ?? '{}');
+  stored.journey = {
+    currentStreak: 7,
+    longestStreak: 7,
+    lastCompletedDay: '2026-12-08',
+    unlockedCheckpoints: 7,
+    unlockedMilestones: [1, 3, 5, 7],
+  };
+  await redis.set(key, JSON.stringify(stored));
+
+  expect(await store.getProfile(userId)).not.toHaveProperty('journey');
+  const { sessionId } = await store.startStandard(userId);
+  clock += 246000;
+  const saved = await store.submitStandard(userId, sessionId, standard(1));
+  expect(saved.profile).not.toHaveProperty('journey');
+  expect(JSON.parse((await redis.get(key)) ?? '{}')).not.toHaveProperty(
+    'journey'
   );
-  expect(results.map(({ profile }) => profile.journey.currentStreak)).toEqual([
-    1, 1,
-  ]);
-  expect((await store.getProfile(userId))?.journey).toMatchObject({
-    currentStreak: 1,
-    longestStreak: 1,
-    unlockedCheckpoints: 1,
-    unlockedMilestones: [1],
-  });
 });
 
 test('the real sorted-set API returns top ten, deterministic ties and rank beyond the top ten', async ({

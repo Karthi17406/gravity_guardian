@@ -1,3 +1,9 @@
+import {
+  CLEANER_COMPLETION_BONUS,
+  CLEANER_RADIUS,
+  CLEANER_SECONDS,
+} from '../shared/cityCleaner.ts';
+
 export type GameMode =
   'standard' | 'cleaner' | 'buildings' | 'chaos' | 'meteor';
 export type MeteorSize = 'Small' | 'Medium' | 'Large';
@@ -55,13 +61,13 @@ export const modes = {
     description: 'Find trash on roads across the city.',
     objective: 'Collect all the trash in 60 seconds.',
     difficulty: 'Moderate',
-    seconds: 60,
-    radius: 0.52,
+    seconds: CLEANER_SECONDS,
+    radius: CLEANER_RADIUS,
     debris: 'city',
     meteors: null,
     buildingHealth: false,
     salvage: false,
-    score: { cleanup: 500 },
+    score: { cleanup: CLEANER_COMPLETION_BONUS },
     lighting: { solarOffset: 13, tint: 0xffefd2, amount: 0.13 },
     musicPace: 0.82,
   },
@@ -201,32 +207,3 @@ export const chaosTimeline = (random = Math.random) => {
     event: pool.splice(Math.floor(random() * pool.length), 1)[0]!,
   }));
 };
-
-export const cleanersRoute: readonly [number, number][] = [
-  [-18, -4],
-  [-18, -18],
-  [-35, -16],
-  [-42, -29],
-  [-42, -48],
-  [-62, -48],
-  [-80, -51],
-  [-80, -78],
-  [-124, -78],
-  [-124, -119],
-  [-124, -160],
-  [-80, -160],
-  [-36, -160],
-  [4, -160],
-  [4, -201],
-  [4, -242],
-  [45, -242],
-  [89, -242],
-  [89, -201],
-  [133, -201],
-  [133, -160],
-  [133, -119],
-  [89, -119],
-  [45, -119],
-  [45, -79],
-  [45, -68],
-];

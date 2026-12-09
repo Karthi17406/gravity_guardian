@@ -16,7 +16,7 @@
     "prettier": "prettier --write .",
     "test:types": "tsc --build",
     "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test \"src/**/*.test.ts\" \"tools/*.test.mjs\"",
-    "test:redis": "vitest run tools/player-redis.spec.ts"
+    "test:redis": "vitest run tools/player-redis.spec.ts tools/daily-redis.spec.ts"
   },
   "engines": {
     "node": ">=24.0.0"

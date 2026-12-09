@@ -1,3 +1,5 @@
+import { cleanersRoute, roadDebris, SCORE_BOOST } from '../shared/cityCleaner';
+import type { DailyChallenge, DailyEvidence } from '../shared/dailyChallenge';
 import { standardDebris, STANDARD_START } from '../shared/standardGame';
 import type { ScoreEvent } from '../shared/player';
 import { splitStructureBounds } from './buildingDestruction';
@@ -28,7 +30,6 @@ import {
   type UiCue,
 } from './missionAudio';
 import {
-  cleanersRoute,
   chaosTimeline,
   cleanupPercent,
   extraMode,
@@ -71,6 +72,9 @@ export type NeighborhoodProgress = DefenseProgress &
     chaosEvent?: string | null;
     boosts: { label: string; seconds: number }[];
   };
+
+export type GameplayGuidanceAction = 'move' | 'trash' | 'defend';
+export type GameplayGuidanceTarget = 'waste' | 'asteroid' | null;
 
 const facadeParts = new WeakMap<THREE.Object3D, THREE.Object3D[]>();
 
@@ -1338,9 +1342,22 @@ export const createNeighborhood = (
   {
     initiallyPaused = false,
     gameMode = 'standard',
-  }: { initiallyPaused?: boolean; gameMode?: GameMode } = {}
+    dailyChallenge,
+    onGuidanceAction,
+  }: {
+    initiallyPaused?: boolean;
+    gameMode?: GameMode;
+    dailyChallenge?: DailyChallenge;
+    onGuidanceAction?: (action: GameplayGuidanceAction) => void;
+  } = {}
 ) => {
-  const rules = extraMode(gameMode);
+  const modeRules = extraMode(gameMode);
+  const daily = gameMode === 'cleaner' ? dailyChallenge : undefined;
+  const rules =
+    modeRules && daily
+      ? { ...modeRules, seconds: daily.seconds, radius: daily.radius }
+      : modeRules;
+  const shrinkingBlackHole = daily?.modifier === 'shrinking';
   const scene = new THREE.Scene();
   const fog = new THREE.Fog(0xa0b9d0, 90, 450);
   scene.fog = fog;
@@ -1398,8 +1415,10 @@ export const createNeighborhood = (
   hole.position.set(STANDARD_START.x, 0.15, STANDARD_START.z);
   scene.add(hole);
 
-  const mission = createMission(rules);
+  const mission = createMission(rules, { shrinkingBlackHole });
   const scoreEvents: ScoreEvent[] = [];
+  const dailyPickups: DailyEvidence['pickups'] = [];
+  let dailyScoreBoost: DailyEvidence['scoreBoost'];
   visual.update(0, 0, mission.radius, 0, false, true);
   const audio = createMissionAudio(rules?.musicPace);
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -1425,6 +1444,7 @@ export const createNeighborhood = (
     0,
     (growth, source, capture) => {
       mission.absorb(growth);
+      if (source === 'asteroid') onGuidanceAction?.('defend');
       if (!rules && capture)
         scoreEvents.push({
           kind: 'asteroid',
@@ -1437,7 +1457,10 @@ export const createNeighborhood = (
       audio.play(source === 'asteroid' ? 'asteroid' : 'collect');
     },
     () => audio.play('approach'),
-    () => audio.play('intercept'),
+    () => {
+      audio.play('intercept');
+      onGuidanceAction?.('defend');
+    },
     6,
     rules ? { rules } : { standardScoring: true }
   );
@@ -1462,6 +1485,17 @@ export const createNeighborhood = (
   const garbageModels =
     rules?.debris === 'none' ? [] : kinds.map(createGarbageModel);
   const collectibles: Collectible[] = [];
+  const guidanceArrow = new THREE.ArrowHelper(
+    new THREE.Vector3(0, -1, 0),
+    new THREE.Vector3(),
+    2.7,
+    0xffd77d,
+    0.7,
+    0.45
+  );
+  guidanceArrow.visible = false;
+  scene.add(guidanceArrow);
+  let guidanceTarget: GameplayGuidanceTarget = null;
   const placeDebris = (x: number, z: number, kind: number, id?: number) => {
     const template = garbageModels[kind % garbageModels.length];
     if (!template) return;
@@ -1594,21 +1628,13 @@ export const createNeighborhood = (
     variety: number
   ) => {
     const point = new THREE.Vector3();
-    for (const [index, [x, z]] of route.entries()) {
-      for (const [offset, [dx, dz]] of (
-        [
-          [-0.9, 0],
-          [0.9, 0.7],
-          [0, -1.25],
-        ] satisfies [number, number][]
-      ).entries()) {
-        point.set(x + dx, 0.42, z + dz);
-        if (
-          supportsGround(point.x, point.z) &&
-          !obstacles.some((hull) => hull.distanceToPoint(point) < 0.56)
-        )
-          placeDebris(point.x, point.z, variety + index + offset);
-      }
+    for (const { x, z, kind, id } of roadDebris(route, variety)) {
+      point.set(x, 0.42, z);
+      if (
+        supportsGround(x, z) &&
+        !obstacles.some((hull) => hull.distanceToPoint(point) < 0.56)
+      )
+        placeDebris(x, z, kind, daily ? id : undefined);
     }
   };
   if (rules?.debris === 'city') placeRoadDebris(cleanersRoute, 0);
@@ -1620,6 +1646,34 @@ export const createNeighborhood = (
           points: collectibles.map((item) => item.home),
         }
       : undefined;
+  const updateGuidanceArrow = (time: number) => {
+    if (!guidanceTarget) {
+      guidanceArrow.visible = false;
+      return;
+    }
+    let target: THREE.Vector3 | undefined;
+    if (guidanceTarget === 'waste') {
+      let nearestDistance = Infinity;
+      for (const item of collectibles) {
+        if (item.absorbing) continue;
+        const distance = hole.position.distanceToSquared(item.root.position);
+        if (distance >= nearestDistance) continue;
+        target = item.root.position;
+        nearestDistance = distance;
+      }
+    } else target = defense.guidanceMeteorPosition(hole.position);
+    if (!target) {
+      guidanceArrow.visible = false;
+      return;
+    }
+    const bob = reducedMotion.matches ? 0 : Math.sin(time * 4) * 0.18;
+    guidanceArrow.position.set(
+      target.x,
+      target.y + 2.7 + bob,
+      target.z
+    );
+    guidanceArrow.visible = true;
+  };
   const motion = createGuardianMotion(
     hole.position,
     supportsGround,
@@ -1640,7 +1694,7 @@ export const createNeighborhood = (
     new THREE.Vector3(-22, 0.9, -9),
     new THREE.Vector3(4, 0.9, 2),
     new THREE.Vector3(21, 0.9, -24),
-    new THREE.Vector3(-28, 0.9, -48),
+    new THREE.Vector3(SCORE_BOOST.x, 0.9, SCORE_BOOST.z),
   ];
   const clearPickupSite = (point: THREE.Vector3) =>
     supportsGround(point.x, point.z) &&
@@ -1740,12 +1794,11 @@ export const createNeighborhood = (
   let pointerId: number | null = null;
   let lastPointerX = 0;
   let lastPointerY = 0;
-  let pointerMode: 'pending' | 'orbit' | 'pan' | null = null;
+  let pointerMode: 'pending' | 'orbit' | 'pan' | 'gravity' | null = null;
   let touchLook = false;
   let paused = initiallyPaused;
   let viewDirty = true;
   let detail = true;
-  let gravityHeld = false;
   let frame = 0;
   let previousTime: number | undefined;
   let nextHud = 0;
@@ -1785,6 +1838,12 @@ export const createNeighborhood = (
     event.preventDefault();
     if (keys.has(code)) return;
     keys.add(code);
+    if (
+      ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyE', 'KeyQ'].includes(
+        code
+      )
+    )
+      onGuidanceAction?.('move');
     audio.unlock();
   };
   const handleKeyUp = (event: KeyboardEvent) => {
@@ -1792,7 +1851,6 @@ export const createNeighborhood = (
   };
   const handleBlur = () => {
     keys.clear();
-    gravityHeld = false;
     pointerId = null;
     pointerMode = null;
     touchHeld = false;
@@ -1806,6 +1864,15 @@ export const createNeighborhood = (
   };
 
   const canvas = renderer.domElement;
+  const projectedGuardian = new THREE.Vector3();
+  const touchesGuardian = (x: number, y: number) => {
+    const rect = canvas.getBoundingClientRect();
+    appearance.getWorldPosition(projectedGuardian).project(camera);
+    if (projectedGuardian.z < -1 || projectedGuardian.z > 1) return false;
+    const screenX = rect.left + ((projectedGuardian.x + 1) * rect.width) / 2;
+    const screenY = rect.top + ((1 - projectedGuardian.y) * rect.height) / 2;
+    return Math.hypot(x - screenX, y - screenY) <= 22;
+  };
   const walkTargetAt = (x: number, y: number) => {
     const rect = canvas.getBoundingClientRect();
     if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom)
@@ -1861,7 +1928,14 @@ export const createNeighborhood = (
     pointerId = event.pointerId;
     lastPointerX = event.clientX;
     lastPointerY = event.clientY;
-    if (event.button === 1) pointerMode = 'pan';
+    if (
+      event.pointerType === 'touch' &&
+      touchesGuardian(event.clientX, event.clientY)
+    ) {
+      pointerMode = 'gravity';
+      touchRetryUntil = 0;
+      onGuidanceAction?.('defend');
+    } else if (event.button === 1) pointerMode = 'pan';
     else if (event.button === 2 || (event.pointerType === 'touch' && touchLook))
       pointerMode = 'orbit';
     else pointerMode = 'pending';
@@ -1920,6 +1994,7 @@ export const createNeighborhood = (
         : camera.far;
       if (!motion.goToSurface(raycaster.ray, distance, surfaceParts) && target)
         motion.go(target);
+      if (target) onGuidanceAction?.('move');
     }
     pointerId = null;
     pointerMode = null;
@@ -2053,6 +2128,8 @@ export const createNeighborhood = (
       }
     }
     mission.advance(elapsed, delta);
+    if (mission.challengeFailed && defense.outcome === 'active')
+      defense.finish('defeat');
     if (mission.phase !== phase) {
       phase = mission.phase;
       clearGarbage();
@@ -2074,6 +2151,10 @@ export const createNeighborhood = (
     cityTime += delta;
     effects.collect(hole.position, cityTime, (label) => {
       if (label === 'Energy boost') defense.restoreEnergy(38);
+      if (daily && label === 'Score ×2') {
+        const { x, y, z } = hole.position;
+        dailyScoreBoost = { time: cityTime, x, y, z };
+      }
       onMessage(
         label === 'Energy boost'
           ? 'Gravity energy restored.'
@@ -2142,13 +2223,17 @@ export const createNeighborhood = (
         item.root.rotation.z += delta * progress * 4;
         if (progress === 1) {
           if (mission.collect(item.growth)) {
-            if (item.id !== undefined && item.pickup)
-              scoreEvents.push({
-                kind: 'garbage',
+            onGuidanceAction?.('trash');
+            if (item.id !== undefined && item.pickup) {
+              const collected = {
                 id: item.id,
                 at: Math.round(duration * 1000),
                 ...item.pickup,
-              });
+              };
+              if (daily)
+                dailyPickups.push({ ...collected, effectsTime: cityTime });
+              else scoreEvents.push({ kind: 'garbage', ...collected });
+            }
             effects.score(
               hole.position,
               defense.collect(hole.position),
@@ -2221,10 +2306,11 @@ export const createNeighborhood = (
     }
 
     const gravity =
-      gravityHeld ||
+      pointerMode === 'gravity' ||
       keys.has('ShiftLeft') ||
       keys.has('ShiftRight') ||
       keys.has('Space');
+    if (gravity && phase === 'RESCUE') onGuidanceAction?.('defend');
     const strength = defense.update(
       delta,
       cityTime,
@@ -2317,6 +2403,7 @@ export const createNeighborhood = (
       cleanup?.points
     );
     effects.update(cityTime, predictedImpacts);
+    updateGuidanceArrow(cityTime);
     mission.finish(defense.outcome);
     audio.update(mission.phase);
     if (defense.outcome !== 'active') audio.play(defense.outcome);
@@ -2375,6 +2462,12 @@ export const createNeighborhood = (
   frame = window.requestAnimationFrame(animate);
 
   return {
+    dailyResult: (): DailyEvidence => ({
+      duration: Math.round(duration * 1000),
+      outcome: defense.outcome,
+      scoreBoost: dailyScoreBoost,
+      pickups: dailyPickups,
+    }),
     standardResult: () => ({
       duration: Math.round(duration * 1000),
       rescue: defense.rescueTime(),
@@ -2388,9 +2481,9 @@ export const createNeighborhood = (
     setTouchLook(enabled: boolean) {
       touchLook = enabled;
     },
-    setGravity(active: boolean) {
-      if (active) audio.unlock();
-      gravityHeld = active;
+    setGuidanceTarget(target: GameplayGuidanceTarget) {
+      guidanceTarget = target;
+      if (!target) guidanceArrow.visible = false;
     },
     setAudio(settings: AudioSettings) {
       audio.configure(settings);
