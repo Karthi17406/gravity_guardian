@@ -99,8 +99,8 @@ npx devvit upload
 
 - **Browser Demo:** [https://karthi17406.github.io/gravity_guardian/](https://karthi17406.github.io/gravity_guardian/)
 - **GitHub Repository:** [https://github.com/Karthi17406/redis-neuro-cache](https://github.com/Karthi17406/redis-neuro-cache)
-- **Reddit App Listing:** [Add your Devvit app listing URL]
-- **Reddit Playable Demo:** [Add your public Reddit game post URL]
+
+- **Reddit Playable Demo:** (https://www.reddit.com/r/gravity_guardian_dev/)
 
 ## 🏅 Hackathon
 
