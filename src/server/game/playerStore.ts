@@ -124,7 +124,7 @@ const parseRun = (value: string | null | undefined): Run | undefined => {
 
 export class GameDataError extends Error {
   constructor(
-    readonly status: 400 | 401 | 404 | 409 | 503,
+    readonly status: 400 | 401 | 404 | 409 | 429 | 503,
     readonly code:
       | 'identity'
       | 'name'
@@ -132,7 +132,9 @@ export class GameDataError extends Error {
       | 'session'
       | 'result'
       | 'duplicate'
-      | 'busy',
+      | 'busy'
+      | 'rate'
+      | 'date',
     message: string
   ) {
     super(message);

@@ -1,0 +1,548 @@
+.launch-environment {
+  --landscape: url('/gravity-launch.jpg');
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  isolation: isolate;
+  background: #09071c;
+  pointer-events: none;
+}
+
+.launch-art,
+.launch-planet,
+.launch-rocks,
+.launch-haze,
+.cosmic-sky {
+  position: absolute;
+  inset: -2%;
+}
+
+.launch-art,
+.launch-planet,
+.launch-rocks {
+  background: var(--landscape) center / cover no-repeat;
+}
+
+.launch-art {
+  transform: translate3d(
+    calc(var(--drift-x, 0px) * 0.3),
+    calc(var(--drift-y, 0px) * 0.3),
+    0
+  );
+}
+
+.launch-planet {
+  animation: launch-planet-drift 13s ease-in-out infinite alternate;
+  mask-image: radial-gradient(ellipse at 84% 12%, black 0 15%, transparent 44%);
+  transform: translate3d(
+    calc(var(--drift-x, 0px) * 0.52),
+    calc(var(--drift-y, 0px) * 0.52),
+    0
+  );
+}
+
+.launch-rocks {
+  mask-image: linear-gradient(to top, black, transparent 52%);
+  transform: translate3d(var(--drift-x, 0px), var(--drift-y, 0px), 0)
+    scale(1.015);
+}
+
+.launch-haze {
+  background:
+    radial-gradient(ellipse at 30% 30%, #b43ab82b, transparent 51%),
+    radial-gradient(ellipse at 77% 40%, #35bafe2b, transparent 52%);
+  mix-blend-mode: screen;
+  animation: launch-haze-drift 17s ease-in-out infinite alternate;
+}
+
+@keyframes launch-planet-drift {
+  to { translate: 0 -4px; }
+}
+
+@keyframes launch-haze-drift {
+  to {
+    transform: translate3d(7%, -3%, 0);
+    opacity: 0.45;
+  }
+}
+
+.launch-environment::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  background:
+    radial-gradient(ellipse at 50% 49%, #070719b5 0%, #09081d35 54%, #0a061a35),
+    linear-gradient(0deg, #070618a6, transparent 45%);
+}
+
+.cosmic-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.cosmic-sky {
+  width: 104%;
+  height: 104%;
+}
+
+.splash-shell.launch-splash,
+.game-shell .mission-start-overlay.launch-opening {
+  position: relative;
+  isolation: isolate;
+  background: #080719;
+}
+
+.game-shell .mission-start-overlay.launch-opening {
+  position: absolute;
+  overflow: hidden;
+}
+
+.launch-splash .splash-card,
+.game-shell .launch-opening .mission-start {
+  position: relative;
+  z-index: 1;
+}
+
+.game-shell .launch-opening .mission-start {
+  width: min(600px, 100%);
+  padding: clamp(10px, 3vw, 24px);
+  color: #faf5ff;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+.launch-splash .splash-art,
+.launch-opening .mission-start .game-emblem {
+  width: clamp(105px, 25vw, 196px);
+  margin: 0 auto -8px;
+  background: radial-gradient(
+    circle,
+    #55319660,
+    #20144135 52%,
+    transparent 70%
+  );
+  filter: drop-shadow(0 0 13px #814cff5e);
+}
+
+.launch-splash .splash-card h1,
+.game-shell .launch-opening .mission-start h1 {
+  position: relative;
+  padding-bottom: 0.08em;
+  color: #f5f1ff;
+  background: linear-gradient(
+    117deg,
+    #eefbff 12%,
+    #a8dfff 32%,
+    #fff 45%,
+    #dfbaff 59%,
+    #b58cfe 78%,
+    #f6e5ff
+  );
+  background-size: 190% 100%;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 3px 0 #372256) drop-shadow(0 0 18px #805aff6e);
+  font-size: clamp(2rem, 7vw, 4.1rem);
+  font-weight: 850;
+  letter-spacing: -0.055em;
+  animation: launch-shimmer 9s ease-in-out infinite alternate;
+}
+
+.launch-opening .home-heading,
+.launch-splash .splash-card {
+  animation: launch-enter 780ms cubic-bezier(0.17, 0.75, 0.29, 1) both;
+}
+
+@keyframes launch-enter {
+  from {
+    opacity: 0;
+    transform: translateY(9px) scale(0.98);
+  }
+}
+
+@keyframes launch-shimmer {
+  to {
+    background-position: 85% center;
+  }
+}
+
+.launch-splash .splash-card > p:not(.splash-eyebrow),
+.game-shell .launch-opening .home-heading p {
+  display: inline-block;
+  margin: 9px 0 21px;
+  color: #e9ddff;
+  font-weight: 600;
+  letter-spacing: 0.055em;
+  text-shadow: 0 2px 6px #080413;
+}
+
+.launch-splash .start-button {
+  display: block;
+  margin-inline: auto;
+}
+
+.game-shell .launch-opening .home-modes {
+  width: min(100%, 448px);
+  margin-inline: auto;
+}
+
+.launch-splash .start-button,
+.game-shell .launch-opening .home-mode,
+.game-shell .launch-opening .home-mode-primary {
+  position: relative;
+  overflow: hidden;
+  min-height: 58px;
+  padding: 10px 15px;
+  border: 1px solid #cabbff99;
+  border-radius: 11px;
+  color: #fff;
+  background: linear-gradient(118deg, #6e39ca, #4339a6 63%, #26539d);
+  box-shadow:
+    0 6px 0 #1c174c,
+    0 10px 28px #21117082;
+  transition:
+    transform 180ms ease,
+    box-shadow 180ms ease,
+    filter 180ms ease;
+}
+
+.launch-splash .start-button,
+.game-shell .launch-opening .home-mode-primary {
+  color: #241125;
+  border-color: #ffe9a5;
+  background: linear-gradient(114deg, #ffe792, #ffc760 56%, #ff985f);
+  box-shadow:
+    0 6px 0 #8f4838,
+    0 10px 28px #26122d9c;
+}
+
+.game-shell .launch-opening .home-mode:not(:disabled):hover,
+.launch-splash .start-button:hover {
+  transform: translateY(-2px) scale(1.025);
+  filter: brightness(1.12);
+}
+
+.game-shell .launch-opening .home-mode:not(:disabled):active,
+.launch-splash .start-button:active {
+  transform: translateY(4px) scale(0.99);
+}
+
+.launch-opening .home-mode::after,
+.launch-splash .start-button::after {
+  position: absolute;
+  inset: -60% auto -60% -35%;
+  width: 27%;
+  content: '';
+  pointer-events: none;
+  background: #ffffff48;
+  transform: translateX(-100%) skewX(-22deg);
+  animation: launch-button-sweep 6.4s ease-in-out infinite;
+}
+
+@keyframes launch-button-sweep {
+  0%,
+  60% {
+    transform: translateX(-110%) skewX(-22deg);
+  }
+  85%,
+  100% {
+    transform: translateX(640%) skewX(-22deg);
+  }
+}
+
+.home-mode strong .launch-icon {
+  margin-inline-end: 0.4em;
+  font-size: 0.84em;
+}
+
+.game-shell .launch-opening .mission-start .personal-best-tracker {
+  width: max-content;
+  max-width: 100%;
+  margin: 13px auto 0;
+  background: #130d29dd;
+  border-color: #ad8df04c;
+}
+
+.game-shell .launch-opening .mission-start :is(label, p),
+.game-shell .launch-opening .mission-start .personal-best-label {
+  color: #ded2fb;
+}
+
+.game-shell .launch-opening .mission-start .result-actions button {
+  color: #f6eaff;
+  background: #180e32dc;
+  border-color: #ad8df059;
+}
+
+.launch-opening[data-launching='true'] .mission-start {
+  animation: launch-menu-leave 680ms ease-in both;
+}
+
+@keyframes launch-menu-leave {
+  to {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+.launch-portal {
+  position: absolute;
+  z-index: 12;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+  overflow: hidden;
+  background: radial-gradient(
+    ellipse at center,
+    #0c0920 0%,
+    #241052 34%,
+    #141032 64%,
+    #080619
+  );
+  animation: launch-portal-in 620ms ease both;
+}
+
+.launch-portal[data-revealing='true'] {
+  animation: launch-city-reveal 600ms ease both;
+}
+
+.launch-portal .cosmic-portal {
+  position: absolute;
+  inset: 0;
+  mix-blend-mode: screen;
+}
+
+.portal-orbit {
+  position: relative;
+  width: min(36vmin, 250px);
+  aspect-ratio: 1;
+  animation: launch-portal-orbit 1200ms cubic-bezier(0.2, 0.52, 0.53, 1) both;
+}
+
+.launch-portal p {
+  position: absolute;
+  bottom: max(8%, env(safe-area-inset-bottom));
+  width: 100%;
+  margin: 0;
+  color: #efe6ff;
+  text-align: center;
+  font-size: 0.82rem;
+  font-weight: 600;
+  animation: launch-status 1350ms ease both;
+}
+
+@keyframes launch-portal-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes launch-city-reveal {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes launch-status {
+  0%,
+  82% {
+    opacity: 0;
+  }
+}
+@keyframes launch-portal-orbit {
+  0% {
+    transform: scale(0.77) rotate(0deg);
+  }
+  34% {
+    transform: scale(1.12) rotate(-12deg);
+  }
+  63% {
+    transform: scale(1.8) rotate(-25deg);
+  }
+  100% {
+    transform: scale(4.2) rotate(-37deg);
+  }
+}
+
+@media (max-width: 600px) {
+  .launch-art,
+  .launch-planet,
+  .launch-rocks {
+    background-position: 80% center;
+  }
+  .launch-opening .home-mode {
+    min-width: 0;
+  }
+}
+
+@media (max-height: 435px) {
+  .launch-opening .mission-start .game-emblem,
+  .launch-splash .splash-art {
+    width: clamp(62px, 24dvh, 100px);
+  }
+  .launch-splash .splash-card h1,
+  .game-shell .launch-opening .mission-start h1 {
+    font-size: clamp(1.6rem, 7dvh, 2.6rem);
+  }
+  .launch-splash .splash-card > p:not(.splash-eyebrow),
+  .game-shell .launch-opening .home-heading p {
+    margin-bottom: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .launch-environment *,
+  .launch-portal,
+  .launch-portal *,
+  .launch-splash *,
+  .launch-opening * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+.game-shell .launch-opening .home-mode:not(:disabled):hover {
+  border-color: #e5d6ff;
+  background: linear-gradient(118deg, #6e39ca, #4339a6 63%, #26539d);
+}
+
+.game-shell .launch-opening .home-mode-primary:not(:disabled):hover {
+  border-color: #ffe9a5;
+  background: linear-gradient(114deg, #ffe792, #ffc760 56%, #ff985f);
+}
+
+.launch-portal::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at center,
+    #050414 5%,
+    #070518e8 22%,
+    #07051870 55%,
+    transparent 77%
+  );
+  animation: launch-core-cross 1200ms ease both;
+}
+
+.launch-portal p {
+  z-index: 1;
+}
+
+@keyframes launch-core-cross {
+  0%,
+  48% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1.55);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .launch-portal::after {
+    animation: none;
+  }
+}
+
+/* Only the primary launch actions use the chamfered portal frame. */
+.launch-splash .start-button.launch-play,
+.game-shell .launch-opening .home-mode-primary.launch-play {
+  --play-frame: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  isolation: isolate;
+  gap: clamp(7px, 2vw, 13px);
+  overflow: visible;
+  padding: 10px clamp(9px, 2.4vw, 17px);
+  border: 0;
+  border-radius: 0;
+  color: #fff5df;
+  background: transparent;
+  box-shadow: none;
+  filter: drop-shadow(0 4px 12px #150a27a0);
+}
+
+.launch-splash .start-button.launch-play::before,
+.game-shell .launch-opening .home-mode-primary.launch-play::before {
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  clip-path: var(--play-frame);
+  background: linear-gradient(135deg, #fff0aa, #ffc77a 35%, #a45c65 75%, #ffc77a);
+  content: '';
+}
+
+.launch-splash .start-button.launch-play::after,
+.game-shell .launch-opening .home-mode-primary.launch-play::after {
+  z-index: -1;
+  inset: 1px;
+  width: auto;
+  clip-path: var(--play-frame);
+  background: radial-gradient(ellipse at 12% 50%, #a45b393d, transparent 60%),
+    linear-gradient(115deg, #392037, #20142f 55%, #361935);
+  transform: none;
+  animation: none;
+}
+
+.launch-play .launch-play-icon {
+  position: relative;
+  display: grid;
+  flex: 0 0 clamp(31px, 8vw, 40px);
+  width: clamp(31px, 8vw, 40px);
+  aspect-ratio: 1;
+  place-items: center;
+  border: 1px solid #ffe2a8;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #fff2b3, #ffa75a);
+  box-shadow: 0 0 14px #ffad6345;
+  transition: box-shadow 180ms ease;
+}
+
+.launch-play-icon::before {
+  width: 35%;
+  height: 39%;
+  margin-left: 7%;
+  background: #30182e;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  content: '';
+}
+
+.launch-play .launch-play-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  opacity: 1;
+}
+
+.launch-play .launch-play-copy strong {
+  font-size: clamp(1.05rem, 4vw, 1.24rem);
+  line-height: 1;
+}
+
+.launch-play .launch-play-copy > span {
+  color: #f1cfaf;
+  font-size: 0.74rem;
+}
+
+.launch-splash .start-button.launch-play:not(:disabled):hover,
+.game-shell .launch-opening .home-mode-primary.launch-play:not(:disabled):hover {
+  color: #fff5df;
+  background: transparent;
+  filter: drop-shadow(0 0 12px #ffa66367);
+}
+
+.launch-play:not(:disabled):hover .launch-play-icon,
+.launch-opening[data-launching='true'] .launch-play .launch-play-icon {
+  box-shadow: 0 0 20px #ffc170a6;
+}
+
+.launch-play:focus-visible {
+  outline-offset: 5px;
+}

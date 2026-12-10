@@ -1,28 +1,28 @@
 import './index.css';
+import './spaceUi.css';
+import './cosmicLaunch.css';
 
 import { requestExpandedMode } from '@devvit/web/client';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { GravityMark } from './brandMark';
+import { CosmicCanvas, LaunchEnvironment } from './cosmicLaunch';
 
 export const Splash = () => (
-  <main className="splash-shell">
+  <main className="splash-shell launch-splash">
+    <LaunchEnvironment />
     <section className="splash-card">
       <div className="splash-art">
-        <GravityMark />
+        <CosmicCanvas kind="orbit" />
       </div>
       <h1>Gravity Guardian</h1>
-      <p>
-        Absorb street debris to build mass. Then intercept asteroids before they
-        strike Harbor District.
-      </p>
+      <p>Grow. Absorb. Defend the City.</p>
       <button
-        className="start-button"
+        className="start-button launch-play"
         onClick={(event) => requestExpandedMode(event.nativeEvent, 'game')}
       >
-        Enter the city
+        <span className="launch-play-icon" aria-hidden="true" />
+        <strong>Enter the city</strong>
       </button>
-      <div className="splash-caption">CLICK OR TAP A ROAD OR ROOFTOP</div>
     </section>
   </main>
 );

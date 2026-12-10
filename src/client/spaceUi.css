@@ -1,0 +1,696 @@
+/* Screen-level tokens stay on the entry and results overlays. */
+:is(
+  .splash-shell,
+  .mission-start-overlay,
+  .mode-select-overlay,
+  .result-overlay,
+  .achievement-overlay
+) {
+  --space-bg: #080b18;
+  --space-card: #11182b;
+  --space-raised: #171f36;
+  --space-line: #29334c;
+  --space-accent: #8b7cff;
+  --space-cyan: #54d8e8;
+  --space-text: #f3f5ff;
+  --space-muted: #9aa6bd;
+  --space-sky:
+    radial-gradient(ellipse at 51% 27%, #32245d52, transparent 58%),
+    radial-gradient(
+      circle at 13% 29%,
+      #d8d3ff90 0 0.8px,
+      #8e7cff30 1px,
+      transparent 3px
+    ),
+    radial-gradient(circle at 25% 72%, #d8d3ff77 0 0.8px, transparent 2px),
+    radial-gradient(circle at 69% 16%, #b5c9fb85 0 0.8px, transparent 2px),
+    radial-gradient(
+      circle at 83% 44%,
+      #d8d3ff90 0 0.8px,
+      #8e7cff30 1px,
+      transparent 3px
+    ),
+    radial-gradient(circle at 77% 79%, #9bdff080 0 0.8px, transparent 2px),
+    radial-gradient(ellipse at 78% 89%, #182c523f, transparent 55%),
+    var(--space-bg);
+  color: var(--space-text);
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+.splash-shell,
+.game-shell
+  :is(.mission-start-overlay, .mode-select-overlay, .achievement-overlay) {
+  background: var(--space-sky);
+  backdrop-filter: none;
+}
+
+.game-shell .result-overlay {
+  background: #080b18da;
+}
+
+.splash-shell .splash-card {
+  width: min(100%, 440px);
+}
+
+.splash-shell .splash-art,
+.mission-start .game-emblem {
+  display: grid;
+  width: clamp(84px, 16vw, 126px);
+  height: auto;
+  aspect-ratio: 1;
+  place-items: center;
+  margin: 0 auto 14px;
+  border: 0;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    #8b7cff24,
+    #54d8e80c 54%,
+    transparent 73%
+  );
+  box-shadow: none;
+}
+
+.splash-shell .splash-art::after {
+  content: none;
+}
+
+:is(.splash-art, .game-emblem) .brand-mark {
+  width: 87%;
+  height: 87%;
+  filter: drop-shadow(0 0 10px #8b7cff38);
+}
+
+.splash-shell h1,
+.game-shell .mission-start h1 {
+  margin: 0;
+  color: var(--space-text);
+  font:
+    720 clamp(1.8rem, 6.5vw, 3rem) / 1.1 Inter,
+    ui-sans-serif,
+    system-ui,
+    sans-serif;
+  letter-spacing: -0.045em;
+  white-space: normal;
+}
+
+.splash-shell .splash-card > p:not(.splash-eyebrow),
+.game-shell .mission-start .home-heading p {
+  margin: 10px 0 20px;
+  color: var(--space-muted);
+  font-size: clamp(0.82rem, 3vw, 0.97rem);
+}
+
+.game-shell
+  :is(.mission-start, .mode-picker, .result-panel, .personal-best-card) {
+  padding: clamp(14px, 3.5vw, 28px);
+  border: 1px solid var(--space-line);
+  border-radius: 16px;
+  color: var(--space-text);
+  background: var(--space-card);
+  box-shadow: 0 20px 70px #03050c80;
+  backdrop-filter: none;
+  scrollbar-color: var(--space-line) transparent;
+}
+
+.game-shell .mission-start {
+  width: min(100%, 548px);
+}
+
+.game-shell .mode-picker,
+.game-shell .result-panel {
+  width: min(100%, 760px);
+}
+
+.game-shell .personal-best-card {
+  width: min(100%, 450px);
+}
+
+.game-shell
+  :is(.mission-start, .mode-picker, .result-panel, .personal-best-card)
+  p {
+  color: var(--space-muted);
+}
+
+.splash-shell .start-button,
+.game-shell
+  :is(.mission-start, .mode-picker, .result-panel, .personal-best-card)
+  button {
+  min-height: 42px;
+  padding: 8px 14px;
+  border: 1px solid var(--space-line);
+  border-radius: 8px;
+  color: var(--space-text);
+  background: var(--space-raised);
+  box-shadow: none;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 650;
+  transform: none;
+}
+
+.game-shell
+  :is(.mission-start, .mode-picker, .result-panel, .personal-best-card)
+  button:not(:disabled):hover {
+  background: #222d49;
+  border-color: #465577;
+}
+
+.splash-shell .start-button,
+.game-shell .mission-start .home-mode-primary,
+.game-shell .mode-picker button.daily-challenge-play,
+.game-shell .result-panel .result-actions button:first-child,
+.game-shell .celebration-controls .continue-celebration {
+  border-color: transparent;
+  color: #080b18;
+  background: var(--space-accent);
+}
+
+.splash-shell .start-button:hover,
+.game-shell .mission-start .home-mode-primary:not(:disabled):hover,
+.game-shell .mode-picker button.daily-challenge-play:hover,
+.game-shell
+  .result-panel
+  .result-actions
+  button:first-child:not(:disabled):hover,
+.game-shell .celebration-controls .continue-celebration:hover {
+  border-color: transparent;
+  color: #080b18;
+  background: #a79bff;
+  transform: none;
+}
+
+:is(
+    .splash-shell,
+    .mission-start,
+    .mode-picker,
+    .result-panel,
+    .personal-best-card
+  )
+  :is(button, input, textarea, summary):focus-visible {
+  outline: 2px solid var(--space-cyan);
+  outline-offset: 3px;
+}
+
+.home-heading {
+  text-align: center;
+}
+
+.home-modes,
+.featured-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.game-shell .mission-start .home-mode {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  min-height: 64px;
+  justify-items: start;
+  align-content: center;
+  padding: 12px;
+  text-align: left;
+}
+
+.home-mode strong {
+  font-size: 0.92rem;
+  color: inherit;
+}
+
+.home-mode span {
+  font-size: 0.75rem;
+  opacity: 0.86;
+}
+
+.game-shell .mission-start :is(input, .personal-best-tracker),
+.game-shell .result-panel textarea {
+  color: var(--space-text);
+  background: var(--space-bg);
+  border: 1px solid var(--space-line);
+  border-radius: 8px;
+}
+
+.game-shell .mission-start .personal-best-tracker {
+  margin: 12px 0;
+  padding: 8px 12px;
+}
+
+.mission-start label,
+.mission-start .personal-best-tracker .personal-best-label {
+  color: var(--space-muted);
+}
+
+.mission-start .personal-best-tracker > strong {
+  color: var(--space-text);
+}
+
+.game-shell .mission-start .result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.game-shell .mission-start .result-actions button,
+.game-shell .mission-start .result-actions button:first-child {
+  min-height: 40px;
+  border-color: var(--space-line);
+  color: var(--space-text);
+  background: var(--space-raised);
+}
+
+.game-shell .mode-picker > header {
+  margin-bottom: 14px;
+}
+
+.game-shell .mode-picker h2,
+.game-shell .result-panel h2,
+.game-shell .personal-best-card h1 {
+  margin: 0;
+  color: var(--space-text);
+  font:
+    680 clamp(1.27rem, 4vw, 1.7rem) / 1.2 Inter,
+    ui-sans-serif,
+    system-ui,
+    sans-serif;
+  letter-spacing: -0.035em;
+  text-shadow: none;
+}
+
+.mode-picker
+  :is(.featured-standard, .daily-challenge-card, .mode-card, .mode-rankings) {
+  min-width: 0;
+  padding: 14px;
+  margin: 0;
+  border: 1px solid var(--space-line);
+  border-radius: 10px;
+  background: var(--space-raised);
+  box-shadow: none;
+}
+
+.mode-picker
+  :is(.featured-standard, .daily-challenge-card)[data-selected='true'] {
+  border-color: #6a5f9c;
+}
+
+.mode-picker :is(.featured-standard, .daily-challenge-card) {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mode-picker .daily-challenge-copy {
+  flex: unset;
+}
+
+.mode-picker :is(.featured-standard, .daily-challenge-card, .mode-card) h3,
+.mode-picker .more-modes-title {
+  color: var(--space-text);
+  font:
+    660 0.92rem / 1.25 Inter,
+    ui-sans-serif,
+    system-ui,
+    sans-serif;
+  margin: 0 0 5px;
+}
+
+.mode-picker .daily-challenge-copy strong {
+  color: var(--space-cyan);
+  font-size: 0.76rem;
+  letter-spacing: 0;
+}
+
+.game-shell
+  .mode-picker
+  :is(.featured-standard, .daily-challenge-copy, .mode-copy)
+  p {
+  margin: 4px 0;
+  color: var(--space-muted);
+  font-size: 0.79rem;
+  line-height: 1.45;
+}
+
+.game-shell .mode-picker .daily-challenge-copy .daily-challenge-date {
+  color: var(--space-muted);
+  font-size: 0.72rem;
+}
+
+.mode-picker .daily-history {
+  flex: unset;
+  width: 100%;
+}
+
+.mode-picker :is(.daily-history, .mode-rankings) > summary {
+  color: var(--space-text);
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.mode-picker .daily-history > summary {
+  color: var(--space-muted);
+}
+
+.mode-picker .mode-rankings {
+  margin-top: 10px;
+}
+
+.mode-picker .mode-rankings > summary {
+  font-weight: 650;
+}
+
+.mode-rankings > .daily-leaderboard {
+  margin-top: 10px;
+}
+
+.mode-picker .more-modes-title {
+  margin: 18px 0 8px;
+}
+
+.mode-picker .mode-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mode-picker .mode-card {
+  display: flex;
+}
+
+.mode-picker .mode-card .mode-copy {
+  padding: 0;
+}
+
+.mode-picker .mode-card .mode-objective {
+  display: block;
+}
+
+.mode-picker .mode-action {
+  color: var(--space-muted);
+}
+
+.game-shell .mode-picker .mode-action button {
+  color: var(--space-text);
+  background: var(--space-bg);
+  border-color: var(--space-line);
+}
+
+.game-shell .result-panel > * {
+  flex-shrink: 0;
+}
+
+.game-shell .result-panel .result-heading {
+  align-items: start;
+  border-color: var(--space-line);
+}
+
+.result-panel .result-kicker {
+  color: var(--space-muted) !important;
+  font-size: 0.72rem !important;
+  letter-spacing: 0.035em;
+}
+
+.result-panel .result-player {
+  color: var(--space-muted);
+}
+
+.game-shell .result-panel[data-outcome='victory'] h2 {
+  color: var(--space-cyan);
+}
+
+.game-shell .result-panel[data-outcome='defeat'] h2 {
+  color: #e4b9c9;
+}
+
+.game-shell .result-panel .result-hero {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-height: 0;
+  padding: 14px;
+  border: 1px solid var(--space-line);
+  border-radius: 10px;
+  background: var(--space-bg);
+}
+
+.result-panel .result-score-label {
+  color: var(--space-muted);
+  font-size: 0.72rem;
+}
+
+.result-panel .result-score-line strong,
+.personal-best-card .celebration-score {
+  color: var(--space-text);
+  font:
+    720 clamp(2.5rem, 9vw, 4.25rem) / 1.08 Inter,
+    ui-sans-serif,
+    system-ui,
+    sans-serif;
+  letter-spacing: -0.045em;
+  text-shadow: none;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.game-shell .result-panel .result-hero .personal-best-result {
+  width: auto;
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  text-align: center;
+  animation: none;
+}
+
+.result-panel .personal-best-result h3 {
+  color: var(--space-cyan);
+}
+
+.game-shell .result-panel .result-stats {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 126px), 1fr));
+  gap: 7px;
+  padding: 0;
+  margin-bottom: 10px;
+  border: 0;
+}
+
+.game-shell .result-panel .result-stats > div {
+  padding: 8px 10px;
+  border: 1px solid var(--space-line);
+  border-radius: 8px;
+  background: var(--space-raised);
+}
+
+.result-panel .result-stats dt,
+.personal-best-card :is(.best-score-comparison, .personal-best-improvement) {
+  color: var(--space-muted);
+}
+
+.result-panel .result-stats dd,
+.personal-best-card .best-score-comparison strong {
+  color: var(--space-text);
+}
+
+.game-shell .result-panel .result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.game-shell .result-panel .result-actions button {
+  flex: 1 1 125px;
+  border-radius: 8px;
+  font-size: 0.76rem;
+}
+
+.game-shell .result-panel .result-actions button:not(:first-child) {
+  border-color: var(--space-line);
+  color: var(--space-text);
+  background: var(--space-raised);
+}
+
+.game-shell
+  .result-panel
+  .result-actions
+  button:not(:first-child):not(:disabled):hover {
+  border-color: #465577;
+  background: #222d49;
+}
+
+:is(.mode-picker, .result-panel) .daily-leaderboard,
+.result-panel .standard-rankings {
+  padding: 10px 12px;
+  border: 1px solid var(--space-line);
+  border-radius: 8px;
+  color: var(--space-text);
+  background: var(--space-bg);
+  font-size: 0.8rem;
+}
+
+.mode-rankings .daily-leaderboard {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.mode-rankings .daily-leaderboard h4 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+:is(.mode-picker, .result-panel) .daily-leaderboard h4,
+.result-panel .standard-rankings h3,
+.result-panel > h3 {
+  margin: 0 0 4px;
+  color: var(--space-text);
+  font:
+    650 0.86rem / 1.2 Inter,
+    ui-sans-serif,
+    system-ui,
+    sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+:is(.mode-picker, .result-panel)
+  .daily-leaderboard
+  :is(time, th, .daily-leaderboard-you) {
+  color: var(--space-muted);
+}
+
+:is(.mode-picker, .result-panel) .daily-leaderboard :is(th, td),
+.game-shell .result-panel .leaderboard li {
+  padding-block: 4px;
+  border-color: var(--space-line);
+}
+
+.result-panel .standard-rankings p,
+.result-panel .daily-leaderboard p {
+  margin: 0 0 6px;
+  font-size: 0.78rem;
+}
+
+.game-shell .result-panel .leaderboard {
+  max-height: none;
+  padding: 0;
+  color: var(--space-text);
+  font-size: 0.8rem;
+}
+
+.game-shell .result-panel .ranked-leaderboard li {
+  grid-template-columns: 2.5rem minmax(0, 1fr) max-content;
+  gap: 6px;
+}
+
+.ranked-leaderboard li span {
+  overflow-wrap: anywhere;
+}
+
+.result-panel .ranked-leaderboard .leaderboard-position {
+  color: var(--space-muted);
+}
+
+:is(.mode-picker, .result-panel)
+  .daily-leaderboard
+  tbody
+  :is([data-rank='1'], [data-rank='2'], [data-rank='3'])
+  td:first-child,
+.result-panel
+  .ranked-leaderboard
+  :is([data-rank='1'], [data-rank='2'], [data-rank='3'])
+  .leaderboard-position {
+  color: #b9aeff;
+  font-weight: 700;
+}
+
+:is(.mode-picker, .result-panel) .daily-leaderboard tr[data-you='true'],
+.game-shell .result-panel .leaderboard .current-score {
+  color: var(--space-text);
+  background: #8b7cff24;
+}
+
+.game-shell .achievement-overlay,
+.game-shell .achievement-overlay .personal-best-card {
+  animation: none;
+}
+
+@media (max-width: 480px) {
+  .featured-modes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mode-picker
+    :is(.featured-standard, .daily-challenge-card, .mode-card, .mode-rankings) {
+    padding: 10px;
+  }
+
+  .home-mode strong {
+    font-size: 0.83rem;
+  }
+}
+
+.mode-picker .more-modes .mode-grid {
+  margin-top: 10px;
+}
+
+.game-shell .mode-picker .more-modes button[data-selected='true'] {
+  border-color: #6a5f9c;
+}
+
+.game-shell :is(.result-panel, .mode-picker) .score-art {
+  background:
+    linear-gradient(90deg, #0c0b23ef, #151031b8 55%, #15103172),
+    url('/gravity-launch.jpg') 65% 24% / cover no-repeat,
+    var(--space-bg);
+  border: 1px solid #5a49836b;
+  border-radius: 9px;
+}
+
+.game-shell .result-panel .result-hero.score-art {
+  padding-block: clamp(20px, 5vw, 36px);
+  background-position: center, 68% 35%, center;
+  box-shadow: inset 0 -18px 48px #0a08255c;
+}
+
+.result-panel .score-art .result-score-label {
+  color: #e1d3ff;
+}
+
+.result-panel .score-art .result-score-line strong {
+  color: #fff7ff;
+  text-shadow: 0 2px 14px #9f69ff69;
+}
+
+.game-shell :is(.mode-picker, .result-panel) .ranking-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 9px 11px;
+  margin-bottom: 8px;
+}
+
+.game-shell .mode-picker .mode-rankings .ranking-banner h4 {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+}
+
+.game-shell :is(.mode-picker, .result-panel) .ranking-banner :is(h3, h4, time) {
+  margin: 0;
+  color: #f3edff;
+  line-height: 1.35;
+}
+
+.game-shell .result-panel .local-ranking-title {
+  padding: 9px 11px;
+}

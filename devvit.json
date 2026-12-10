@@ -13,7 +13,7 @@
       }
     }
   },
-  "permissions": { "redis": true },
+  "permissions": { "redis": true, "reddit": true },
   "server": {
     "dir": "dist/server",
     "entry": "index.cjs"

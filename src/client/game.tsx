@@ -1,4 +1,6 @@
 import './index.css';
+import './spaceUi.css';
+import './cosmicLaunch.css';
 
 import {
   StrictMode,
@@ -27,14 +29,14 @@ import {
   saveLocalDaily,
   useDailySchedule,
 } from './dailyChallengeData';
+import { DailyRankings } from './dailyLeaderboard';
 import { GameModeMenu } from './gameModeMenu';
-import { GravityMark } from './brandMark';
+import { CosmicCanvas, LaunchEnvironment, LaunchPortal } from './cosmicLaunch';
 import { extraMode, type GameMode } from './gameModes';
 import {
   PersonalBestTracker,
   PersonalBestCelebration,
 } from './personalBest';
-import { standardScore } from '../shared/standardGame';
 import type { RunEvidence, StandardLeaderboard } from '../shared/player';
 import { StandardRankings } from './standardLeaderboard';
 import {
@@ -68,29 +70,6 @@ const SURFACE_LABELS = {
   Wall: 'Wall',
   Roof: 'Rooftop',
   Flight: 'Airborne',
-};
-
-const AnimatedScore = ({ score }: { score: number }) => {
-  const [shown, setShown] = useState(() =>
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches ? score : 0
-  );
-
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-
-    let frame = 0;
-    const start = performance.now();
-    const animate = (now: number) => {
-      const progress = Math.min((now - start) / 1100, 1);
-      const eased = 1 - (1 - progress) ** 4;
-      setShown(Math.round(score * eased));
-      if (progress < 1) frame = requestAnimationFrame(animate);
-    };
-    frame = requestAnimationFrame(animate);
-    return () => cancelAnimationFrame(frame);
-  }, [score]);
-
-  return <>{shown.toLocaleString()}</>;
 };
 
 const INITIAL_PROGRESS: NeighborhoodProgress = {
@@ -148,6 +127,7 @@ export const App = () => {
   const [activeDailyChallenge, setActiveDailyChallenge] =
     useState<DailyChallenge | null>(null);
   const { view: dailyView, updateResult: updateDailyResult } = useDailySchedule();
+  const [savedDailyDate, setSavedDailyDate] = useState<string>();
   const [showModes, setShowModes] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [localName, setLocalName] = useState(() =>
@@ -156,6 +136,7 @@ export const App = () => {
   const [name, setName] = useState(localName);
   const [nameError, setNameError] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
+  const [launch, setLaunch] = useState<'enter' | 'waiting' | 'reveal' | null>(null);
   const [gameplayGuidanceStep, setGameplayGuidanceStepState] =
     useState<GameplayGuidanceStep>(null);
   const gameplayGuidanceStepRef = useRef<GameplayGuidanceStep>(null);
@@ -342,8 +323,10 @@ export const App = () => {
     try {
       const saved = await saveDaily(sessionId, result);
       updateDailyResult(saved);
-      if (resultGeneration.current === generation)
+      if (resultGeneration.current === generation) {
+        setSavedDailyDate(saved.date);
         setSaveFeedback('Daily result saved.');
+      }
     } catch (error) {
       if (resultGeneration.current !== generation) return;
       setSaveFeedback(
@@ -440,10 +423,14 @@ export const App = () => {
   });
 
   useEffect(() => {
-    if (!runId || !sceneReady || !showZoomTip || panel) return;
+    if (!runId || !sceneReady || !showZoomTip || panel || launch) return;
     const timer = window.setTimeout(() => setShowZoomTip(false), 10000);
     return () => window.clearTimeout(timer);
-  }, [panel, runId, sceneReady, showZoomTip]);
+  }, [launch, panel, runId, sceneReady, showZoomTip]);
+
+  const resumeReadyScene = useEffectEvent(() => {
+    if (runId && !panel && !launch) controls.current?.setPaused(false);
+  });
 
   useEffect(() => {
     let disposed = false;
@@ -477,6 +464,7 @@ export const App = () => {
         controls.current.setDetail(detailedRef.current);
         controls.current.setAudio(audioRef.current);
         controls.current.setCameraSensitivity(sensitivityRef.current);
+        resumeReadyScene();
         setSceneReady(true);
       })
       .catch((error: unknown) => {
@@ -508,6 +496,7 @@ export const App = () => {
     if (
       !runId ||
       !sceneReady ||
+      launch ||
       panel ||
       progress.outcome !== 'active'
     )
@@ -529,6 +518,7 @@ export const App = () => {
   }, [
     gameplayGuidanceStep,
     handleGameplayGuidance,
+    launch,
     panel,
     progress.outcome,
     runId,
@@ -536,8 +526,30 @@ export const App = () => {
   ]);
 
   useEffect(() => {
-    if (runId && sceneReady) controls.current?.setPaused(false);
-  }, [runId, sceneReady]);
+    if (sceneReady) resumeReadyScene();
+  }, [launch, runId, sceneReady]);
+
+  useEffect(() => {
+    if (launch !== 'enter') return;
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const timer = window.setTimeout(() => setLaunch('waiting'), reduce ? 0 : 1200);
+    return () => window.clearTimeout(timer);
+  }, [launch]);
+
+  useEffect(() => {
+    if (!launch || launch === 'enter') return;
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (sceneError && runId) {
+      const timer = window.setTimeout(() => setLaunch(null), 0);
+      return () => window.clearTimeout(timer);
+    }
+    if (launch === 'waiting' && (!runId || !sceneReady)) return;
+    const delay = !reduce && launch === 'reveal' ? 600 : 0;
+    const timer = window.setTimeout(() => {
+      setLaunch(launch === 'waiting' ? 'reveal' : null);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [launch, runId, sceneError, sceneReady]);
 
   const closePanel = () => {
     controls.current?.setPaused(false);
@@ -561,7 +573,7 @@ export const App = () => {
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [panel, progress.outcome, runId]);
+  }, [launch, panel, progress.outcome, runId]);
 
   const openPanel = (name: 'pause' | 'settings') => {
     controls.current?.setPaused(true);
@@ -606,7 +618,7 @@ export const App = () => {
     withoutSaving = false,
     dailyChallenge = dailySelected
   ) => {
-    if (startPending.current || player.kind === 'loading') return;
+    if (launch || startPending.current || player.kind === 'loading') return;
     const playDaily = dailyChallenge && mode === 'cleaner';
     let playerName = registered?.playerName ?? (localName || name.trim());
     if (!playerName && askName && !withoutSaving) {
@@ -614,6 +626,7 @@ export const App = () => {
       return;
     }
     startPending.current = true;
+    setLaunch('enter');
     setStarting(true);
     setNameError(false);
     setStartError('');
@@ -691,6 +704,7 @@ export const App = () => {
         reportGuidanceSaveFailure();
       }
     } catch (error) {
+      setLaunch(null);
       if (error instanceof PlayerRequestError && error.code === 'name')
         setNameError(true);
       else
@@ -704,7 +718,6 @@ export const App = () => {
       setStarting(false);
     }
   };
-  const breakdown = standardScore(progress.itemsEaten, progress.intercepted);
   const growing = !rules && progress.phase === 'CLEANING';
   const warning = !rules && progress.phase === 'WARNING';
   const timeLeft =
@@ -728,6 +741,7 @@ export const App = () => {
     resultGeneration.current++;
     evidence.current = null;
     dailyEvidence.current = null;
+    setSavedDailyDate(undefined);
     setBoard(undefined);
     setSaveFeedback('');
     setCanRetrySave(false);
@@ -759,6 +773,7 @@ export const App = () => {
     resetRun();
   };
   const playMode = (mode: GameMode, dailyChallenge = false) => {
+    if (launch || startPending.current) return;
     const challengeEnabled = dailyChallenge && mode === 'cleaner';
     setDailySelected(challengeEnabled);
     if (mode !== selectedMode || challengeEnabled !== dailySelected) {
@@ -785,30 +800,53 @@ export const App = () => {
         );
       }}
     >
-      {!runId && !showModes && (
-        <div className="pause-overlay mission-start-overlay">
+      {(!runId || launch === 'enter') && !showModes && (
+        <div className="pause-overlay mission-start-overlay launch-opening" data-launching={!!launch}>
+          <LaunchEnvironment />
           <form
             className="pause-panel hud-glass mission-start"
+            inert={!!launch}
             onSubmit={(event) => {
               event.preventDefault();
               void startMission();
             }}
           >
-            <div className="game-emblem">
-              <GravityMark />
+            <header className="home-heading">
+              <div className="game-emblem">
+                <CosmicCanvas kind="orbit" />
+              </div>
+              <h1>Gravity Guardian</h1>
+              <p>Grow. Absorb. Defend the City.</p>
+            </header>
+            <div className="home-modes">
+              <button
+                type="submit"
+                className="home-mode home-mode-primary launch-play"
+                disabled={starting || player.kind === 'loading'}
+              >
+                <span className="launch-play-icon" aria-hidden="true" />
+                <span className="launch-play-copy">
+                  <strong>{starting ? 'Starting…' : 'Play'}</strong>
+                  <span>{dailySelected ? 'Daily Challenge' : rules?.title ?? 'Standard'}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="home-mode"
+                disabled={starting || player.kind === 'loading'}
+                onClick={() =>
+                  playMode(dailySelected ? 'standard' : 'cleaner', !dailySelected)
+                }
+              >
+                <strong>
+                  <span className="launch-icon" aria-hidden="true">{dailySelected ? '▶' : 'ϟ'}</span>
+                  {dailySelected ? 'Standard Game' : 'Daily Challenge'}
+                </strong>
+                <span>{dailySelected ? 'Clean up and defend' : dailyView.challenge.label}</span>
+              </button>
             </div>
-            <h1>Gravity Guardian</h1>
-            {rules ? (
-              <p>
-                <strong>{rules.title}</strong>. {rules.objective}
-              </p>
-            ) : (
-              <p>Absorb debris. Stop asteroids.</p>
-            )}
             {dailySelected && (
-              <p className="daily-challenge-choice">
-                DAILY CHALLENGE · {dailyView.challenge.label}
-              </p>
+              <p className="daily-challenge-choice">{dailyView.challenge.label}</p>
             )}
             {selectedMode === 'standard' && (
               <PersonalBestTracker
@@ -843,12 +881,6 @@ export const App = () => {
             {player.kind === 'offline' && <p>Offline. Scores will not save.</p>}
             {startError && <p role="alert">{startError}</p>}
             <div className="result-actions">
-              <button
-                type="submit"
-                disabled={starting || player.kind === 'loading'}
-              >
-                {starting ? 'Starting…' : 'Play'}
-              </button>
               <button
                 type="button"
                 disabled={starting || player.kind === 'loading'}
@@ -909,7 +941,8 @@ export const App = () => {
           onClose={() => setShowModes(false)}
         />
       )}
-      <div className="scene-host" ref={sceneHost} inert={!runId}>
+      {launch && <LaunchPortal revealing={launch === 'reveal'} />}
+      <div className="scene-host" ref={sceneHost} inert={!runId || !!launch}>
         <div className="wall-hint" ref={wallHintMarker} data-visible="false">
           <span className="wall-hint-arrow" aria-hidden="true" />
           <span className="wall-hint-key" role="status" />
@@ -922,14 +955,14 @@ export const App = () => {
             Tap here
           </button>
         </div>
-        {runId && !sceneReady && (
+        {runId && !sceneReady && !launch && (
           <div className="scene-loading" role="status">
             {sceneError
               ? 'Harbor District could not load. Reload to try again.'
               : 'Loading Harbor District…'}
           </div>
         )}
-        {runId && sceneReady && gameplayGuidanceStep &&
+        {runId && sceneReady && !launch && gameplayGuidanceStep &&
           gameplayGuidanceStep !== 'waiting' && (
             <aside
               className="gameplay-guidance"
@@ -986,7 +1019,7 @@ export const App = () => {
       </div>
       <figure
         className="prediction-map hud-glass"
-        hidden={!runId || !sceneReady}
+        hidden={!runId || !sceneReady || !!launch}
       >
         <figcaption>{cleaning ? 'Cleanup map' : 'Impact map'}</figcaption>
         <canvas
@@ -1005,7 +1038,7 @@ export const App = () => {
           <li data-debris={cleaning}>{cleaning ? 'Debris' : 'Impact'}</li>
         </ul>
       </figure>
-      {runId && sceneReady && (
+      {runId && sceneReady && !launch && (
         <>
           <header className="hud-topbar">
             <div className="hud-corner-group">
@@ -1045,7 +1078,6 @@ export const App = () => {
                     <circle cx="12" cy="12" r="3" />
                     <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" />
                   </svg>
-                  <span className="hud-button-label">Settings</span>
                 </button>
               </div>
             </div>
@@ -1143,7 +1175,7 @@ export const App = () => {
                         <strong>
                           {health ? `${health}%` : 'Destroyed'}
                         </strong>
-                      </div>
+                    </div>
                       <progress
                         aria-label={`${site} health`}
                         value={health}
@@ -1349,6 +1381,7 @@ export const App = () => {
             <div className="pause-overlay result-overlay">
               <section
                 className="pause-panel hud-glass result-panel"
+                data-outcome={progress.outcome}
                 role="dialog"
                 aria-modal={!personalBest}
                 aria-labelledby="result-title"
@@ -1357,61 +1390,34 @@ export const App = () => {
                   <div>
                     <p className="result-kicker">
                       {activeDailyChallenge
-                        ? `DAILY CHALLENGE · ${activeDailyChallenge.label} · ${activeDailyChallenge.date} UTC`
-                        : (rules?.title ?? 'STANDARD MISSION')}{' '}
-                      · HARBOR DISTRICT
+                        ? activeDailyChallenge.label
+                        : (rules?.title ?? 'Standard Game')}
                     </p>
                     <h2 id="result-title">
                       {progress.challenge?.failed
-                        ? 'Black hole reached minimum size'
+                        ? 'Too small'
                         : cleaning
                           ? progress.outcome === 'victory'
                             ? 'City cleaned'
                             : 'Cleanup incomplete'
                           : progress.outcome === 'victory'
                             ? 'City secured'
-                            : 'City Defense failed'}
+                            : 'City lost'}
                     </h2>
                   </div>
-                  <span className="result-player">{name}</span>
                 </header>
                 <section
-                  className="result-hero"
+                  className="result-hero score-art"
                   data-record={personalBestResult?.kind}
                 >
-                  <svg
-                    className="result-scenery"
-                    viewBox="0 0 640 160"
-                    preserveAspectRatio="none"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M0 104 48 78l42 19 36-49 31 25 36-18 50 42 39-30 47 29 41-56 34 31 38-15 51 39 48-18 39 29v64H0z"
-                      fill="#476a59"
-                      opacity=".54"
-                    />
-                    <path
-                      d="M0 128 65 95l44 30 55-42 45 38 57-26 48 28 56-46 43 40 56-29 47 39 52-28 72 39v32H0z"
-                      fill="#243f34"
-                      opacity=".86"
-                    />
-                    <path
-                      d="M78 127V92h19v35m17 0V79h26v48m15 0V99h24v28m255 0V83h21v44m17 0V69h28v58m17 0V96h22v31"
-                      fill="none"
-                      stroke="#d4c6a4"
-                      strokeWidth="2"
-                      opacity=".62"
-                    />
-                  </svg>
                   <div className="result-score-block">
                     <span className="result-score-label">FINAL SCORE</span>
                     <div className="result-score-line">
                       <strong
                         aria-label={`Final score ${progress.score.toLocaleString()}`}
                       >
-                        <AnimatedScore score={progress.score} />
+                        {progress.score.toLocaleString()}
                       </strong>
-                      <span>POINTS</span>
                     </div>
                   </div>
                   {!rules && personalBestResult && (
@@ -1422,56 +1428,37 @@ export const App = () => {
                     >
                       <h3>
                         {personalBestResult.kind === 'new'
-                          ? 'NEW PERSONAL BEST'
+                          ? 'New best'
                           : personalBestResult.kind === 'matched'
-                            ? 'PERSONAL BEST MATCHED'
+                            ? 'Best matched'
                             : `${(
                                 personalBestResult.previousBest -
                                 personalBestResult.score
-                              ).toLocaleString()} POINTS TO YOUR RECORD`}
+                              ).toLocaleString()} to beat your best`}
                       </h3>
-                      {personalBestResult.kind === 'new' && (
-                        <p>
-                          {personalBestResult.previousBest.toLocaleString()}
-                          {' → '}
-                          {personalBestResult.score.toLocaleString()}
-                          {' · +'}
-                          {(
-                            personalBestResult.score -
-                            personalBestResult.previousBest
-                          ).toLocaleString()}
-                          {' improvement'}
-                        </p>
-                      )}
                     </section>
                   )}
                 </section>
                 {rules ? (
                   <dl className="mission-stats result-stats">
-                    <div>
-                      <dt>Mission time</dt>
-                      <dd>{formatTime(progress.duration)}</dd>
-                    </div>
                     {progress.cleanup && (
                       <div>
-                        <dt>City cleanup</dt>
+                        <dt>Cleaned</dt>
                         <dd>{progress.cleanup.percent}%</dd>
                       </div>
                     )}
-                    {rules.debris !== 'none' && (
-                      <div>
-                        <dt>Debris collected</dt>
-                        <dd>{progress.itemsEaten}</dd>
-                      </div>
-                    )}
+                    <div>
+                      <dt>Time</dt>
+                      <dd>{formatTime(progress.duration)}</dd>
+                    </div>
                     {rules.meteors && (
                       <>
                         <div>
-                          <dt>Asteroids absorbed</dt>
+                          <dt>Asteroids</dt>
                           <dd>{progress.intercepted}</dd>
                         </div>
                         <div>
-                          <dt>Buildings still standing</dt>
+                          <dt>Standing</dt>
                           <dd>
                             {standing} / {progress.totalBuildings}
                           </dd>
@@ -1483,58 +1470,16 @@ export const App = () => {
                   <>
                     <dl className="mission-stats result-stats">
                       <div>
-                        <dt>Debris absorbed</dt>
+                        <dt>Debris</dt>
                         <dd>{progress.itemsEaten}</dd>
                       </div>
                       <div>
-                        <dt>Final diameter</dt>
-                        <dd>{progress.holeDiameter.toFixed(2)} m</dd>
-                      </div>
-                      <div>
-                        <dt>City status</dt>
-                        <dd>{progress.protection}%</dd>
-                      </div>
-                      <div>
-                        <dt>Buildings damaged</dt>
-                        <dd>{progress.damagedBuildings}</dd>
-                      </div>
-                      <div>
-                        <dt>Asteroids absorbed</dt>
+                        <dt>Asteroids</dt>
                         <dd>{progress.intercepted}</dd>
                       </div>
                       <div>
-                        <dt>Buildings secured</dt>
-                        <dd>{progress.saved}</dd>
-                      </div>
-                      <div>
-                        <dt>Garbage points</dt>
-                        <dd>{breakdown.garbageScore.toLocaleString()}</dd>
-                      </div>
-                      <div>
-                        <dt>Asteroid points</dt>
-                        <dd>{breakdown.asteroidScore.toLocaleString()}</dd>
-                      </div>
-                      {(!redditGame || registered) && (
-                        <div>
-                          <dt>Player best</dt>
-                          <dd>
-                            {Math.max(
-                              personalBestScore,
-                              progress.score
-                            ).toLocaleString()}
-                          </dd>
-                        </div>
-                      )}
-                      <div>
-                        <dt>Mission time</dt>
-                        <dd>
-                          {Math.floor(progress.duration / 60)}:
-                          {String(progress.duration % 60).padStart(2, '0')}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt>Buildings destroyed</dt>
-                        <dd>{progress.destroyed}</dd>
+                        <dt>Standing</dt>
+                        <dd>{standing} / {progress.totalBuildings}</dd>
                       </div>
                     </dl>
                     {redditGame ? (
@@ -1553,16 +1498,16 @@ export const App = () => {
                         {board && <StandardRankings board={board} />}
                         {player.kind === 'guest' && (
                           <button onClick={signInToReddit}>
-                            Sign in to save future scores
+                            Sign in to save
                           </button>
                         )}
                         {!rankedSession && player.kind !== 'guest' && (
-                          <p>This run was played without saving.</p>
+                          <p>Run not saved.</p>
                         )}
                       </>
                     ) : (
                       <>
-                        <h3>Local leaderboard</h3>
+                        <h3 className="score-art local-ranking-title">Local leaderboard</h3>
                         {scores.some(({ id }) => id === runId) && (
                           <p className="leaderboard-self">
                             YOUR PLACE · #
@@ -1598,23 +1543,31 @@ export const App = () => {
                           void saveDailyResult(rankedSession, dailyEvidence.current);
                       }}>Retry saving</button>
                     )}
-                    {!rankedSession && <p>Sign in to save future daily results.</p>}
+                    {!rankedSession && <p>Sign in to save.</p>}
+                    {savedDailyDate && (
+                      <DailyRankings
+                        key={`${savedDailyDate}:${dailyView.challenge.date}`}
+                        date={savedDailyDate}
+                        archived={savedDailyDate !== dailyView.challenge.date}
+                        showPlacement
+                      />
+                    )}
                   </>
                 )}
                 <div className="result-actions">
                   <button autoFocus onClick={retry} disabled={saving}>
-                    Play Again
+                    Replay
                   </button>
                   {!rules && (
                     <button onClick={() => void shareScore()}>
-                      Share score
+                      Share
                     </button>
                   )}
                   <button onClick={() => returnToMenu(true)} disabled={saving}>
-                    Choose Another Mode
+                    Modes
                   </button>
                   <button onClick={() => returnToMenu(false)} disabled={saving}>
-                    Return to Main Menu
+                    Home
                   </button>
                 </div>
                 {shareStatus && <p role="status">{shareStatus}</p>}
