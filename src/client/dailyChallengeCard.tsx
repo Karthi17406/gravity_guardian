@@ -27,21 +27,20 @@ export const DailyChallengeCard = ({
       data-selected={selected}
     >
       <div className="daily-challenge-copy">
-        <h3 id="daily-challenge-title">Today’s Daily Challenge</h3>
-        <strong>{challenge.label}</strong>
-        <p>
-          {challenge.description} Clear all the trash in {challenge.seconds}{' '}
-          seconds.
-        </p>
-        <p className="daily-challenge-date">
-          <time dateTime={challenge.date}>{challenge.date} UTC</time>
-          {result &&
-            ` · ${result.completed ? 'Completed' : 'Attempted'} · Best ${result.bestScore.toLocaleString()}`}
-        </p>
-        {resultsUnavailable && <p>Daily scores are temporarily unavailable.</p>}
+        <h3 id="daily-challenge-title">Daily</h3>
+        <strong>
+          {challenge.label} · {challenge.seconds}s
+        </strong>
+        {result && <p>Best {result.bestScore.toLocaleString()}</p>}
+        {resultsUnavailable && <p>Scores unavailable</p>}
       </div>
-      <button type="button" className="daily-challenge-play" onClick={onPlay}>
-        Play Daily Challenge
+      <button
+        type="button"
+        className="daily-challenge-play"
+        aria-label="Play Daily Challenge"
+        onClick={onPlay}
+      >
+        Play
       </button>
       {onHistory && (
         <details
@@ -54,11 +53,9 @@ export const DailyChallengeCard = ({
               .catch(() => setHistory('error'));
           }}
         >
-          <summary>Previous daily results</summary>
-          {history === 'loading' && <p role="status">Loading results…</p>}
-          {history === 'error' && (
-            <p role="status">Past results are temporarily unavailable.</p>
-          )}
+          <summary>History</summary>
+          {history === 'loading' && <p role="status">Loading…</p>}
+          {history === 'error' && <p role="status">History unavailable.</p>}
           {Array.isArray(history) &&
             (older.length ? (
               <ul aria-label="Past daily results">
@@ -71,7 +68,7 @@ export const DailyChallengeCard = ({
                 ))}
               </ul>
             ) : (
-              <p>No previous daily results yet.</p>
+              <p>No results yet.</p>
             ))}
         </details>
       )}

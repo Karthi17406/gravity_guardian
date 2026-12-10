@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react';
-import type { DailyChallenge, DailyEvidence, DailyOverview, DailyResult } from '../shared/dailyChallenge';
+import type {
+  DailyChallenge,
+  DailyEvidence,
+  DailyLeaderboard,
+  DailyOverview,
+  DailyResult,
+} from '../shared/dailyChallenge';
 import type {
   PlayerIdentity,
   PlayerProfile,
@@ -85,6 +91,12 @@ export const loadLeaderboard = () =>
   request<StandardLeaderboard>('/standard/leaderboard');
 export const loadDaily = (signal?: AbortSignal) =>
   request<DailyOverview>('/daily', undefined, signal);
+export const loadDailyLeaderboard = (signal: AbortSignal, date?: string) =>
+  request<DailyLeaderboard>(
+    date ? `/daily/leaderboard/${encodeURIComponent(date)}` : '/daily/leaderboard',
+    undefined,
+    signal
+  );
 export const loadDailyHistory = () => request<DailyResult[]>('/daily/history');
 export const startDaily = () =>
   request<{ challenge: DailyChallenge; sessionId: string }>('/daily/start', {});

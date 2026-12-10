@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 
 type PersonalBestCelebrationProps = {
   previousScore: number;
@@ -77,29 +77,6 @@ export const PersonalBestCelebration = ({
   onToggleSound,
   onContinue,
 }: PersonalBestCelebrationProps) => {
-  const reducedMotion = window.matchMedia(
-    '(prefers-reduced-motion: reduce)'
-  ).matches;
-  const [displayScore, setDisplayScore] = useState(
-    reducedMotion ? newScore : previousScore
-  );
-
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    let frame = 0;
-    const started = performance.now();
-    const animate = (time: number) => {
-      const progress = Math.min((time - started) / 1800, 1);
-      const eased = 1 - (1 - progress) ** 4;
-      setDisplayScore(
-        Math.round(previousScore + (newScore - previousScore) * eased)
-      );
-      if (progress < 1) frame = requestAnimationFrame(animate);
-    };
-    frame = requestAnimationFrame(animate);
-    return () => cancelAnimationFrame(frame);
-  }, [newScore, previousScore]);
-
   useEffect(() => {
     if (muted || volume === 0 || typeof AudioContext === 'undefined') return;
     const context = new AudioContext();
@@ -142,38 +119,19 @@ export const PersonalBestCelebration = ({
 
   return (
     <div className="achievement-overlay">
-      <div className="celebration-fireworks" aria-hidden="true">
-        <span />
-        <span />
-        <span />
-      </div>
-      <div className="celebration-particles" aria-hidden="true">
-        {Array.from({ length: 12 }, (_, index) => (
-          <span
-            className={index % 4 === 0 ? 'petal-particle' : 'gold-particle'}
-            key={index}
-          />
-        ))}
-      </div>
       <section
         className="personal-best-card"
         role="dialog"
         aria-modal="true"
         aria-labelledby="personal-best-title"
       >
-        <div className="celebration-sunrise" aria-hidden="true" />
-        <p className="achievement-eyebrow">GRAVITY GUARDIAN · RECORD BROKEN</p>
-        <h1 id="personal-best-title">NEW PERSONAL BEST</h1>
+        <h1 id="personal-best-title">New personal best</h1>
         <p className="celebration-score" aria-live="polite">
-          {displayScore.toLocaleString()}
+          {newScore.toLocaleString()}
         </p>
         <div className="best-score-comparison">
           <span>
             Previous <strong>{previousScore.toLocaleString()}</strong>
-          </span>
-          <span aria-hidden="true">→</span>
-          <span>
-            New <strong>{newScore.toLocaleString()}</strong>
           </span>
         </div>
         <p className="personal-best-improvement">

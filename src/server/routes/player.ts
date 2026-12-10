@@ -1,7 +1,8 @@
 import { Hono, type HonoRequest } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { context, redis } from '@devvit/web/server';
+import { context, reddit, redis } from '@devvit/web/server';
 import { createDailyStore } from '../game/dailyStore';
+import { dailyChallengeAt } from '../../shared/dailyChallenge';
 import type { PlayerIdentity } from '../../shared/player';
 import {
   checkedName,
@@ -97,6 +98,30 @@ player.get('/standard/leaderboard', async (c) =>
 );
 
 player.get('/daily', async (c) => c.json(await daily.today(context.userId)));
+
+const isRedditUserId = (id: string): id is `t2_${string}` =>
+  /^t2_[a-z0-9]+$/i.test(id);
+const resolveUsername = async (id: string) =>
+  isRedditUserId(id) ? (await reddit.getUserById(id))?.username : undefined;
+
+player.get('/daily/leaderboard', async (c) =>
+  c.json(await daily.leaderboard(resolveUsername, context.userId))
+);
+
+// A result saved after midnight can still show the rankings for its run date.
+player.get('/daily/leaderboard/:date', async (c) => {
+  const date = c.req.param('date');
+  const timestamp = Date.parse(date);
+  const today = dailyChallengeAt(Date.now()).date;
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    !Number.isFinite(timestamp) ||
+    new Date(timestamp).toISOString().slice(0, 10) !== date ||
+    date > today
+  )
+    throw new GameDataError(404, 'date', 'Daily ranking date is unavailable.');
+  return c.json(await daily.leaderboard(resolveUsername, context.userId, date));
+});
 
 player.get('/daily/history', async (c) =>
   c.json(await daily.history(signedIn()))

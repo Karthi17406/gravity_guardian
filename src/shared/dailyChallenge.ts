@@ -73,6 +73,18 @@ export type DailyOverview = {
   resultsAvailable: boolean;
 };
 
+export type DailyLeaderboard = {
+  date: string;
+  top: {
+    rank: number;
+    username: string;
+    bestScore: number;
+    you: boolean;
+  }[];
+  personal: { rank: number; bestScore: number } | null;
+  total: number;
+};
+
 export type DailyEvidence = {
   duration: number;
   outcome: 'active' | 'victory' | 'defeat';

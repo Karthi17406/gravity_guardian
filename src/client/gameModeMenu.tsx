@@ -1,6 +1,8 @@
 import { modeOrder, modes, type GameMode } from './gameModes';
 import type { DailyChallenge, DailyResult } from '../shared/dailyChallenge';
 import { DailyChallengeCard } from './dailyChallengeCard';
+import { DailyRankings } from './dailyLeaderboard';
+import { redditGame } from './playerData';
 
 export const GameModeMenu = ({
   selected,
@@ -32,53 +34,57 @@ export const GameModeMenu = ({
       }}
     >
       <header>
-        <h2 id="mode-title">Choose your game mode</h2>
+        <h2 id="mode-title">Modes</h2>
         <button autoFocus data-audio-cue="navigate" onClick={onClose}>
           Back
         </button>
       </header>
-      <DailyChallengeCard
-        challenge={challenge}
-        result={dailyResult}
-        resultsUnavailable={dailyResultsUnavailable}
-        selected={dailySelected}
-        onPlay={() => onPlay('cleaner', true)}
-        onHistory={onDailyHistory}
-      />
-      <div className="mode-grid">
-        {modeOrder.map((id) => {
-          const { title, description, objective, difficulty } = modes[id];
-          return (
-            <article
-              key={id}
-              className="mode-card"
-              data-selected={!dailySelected && id === selected}
-            >
-              <img
-                src={`./mode-previews/${id}.webp`}
-                alt=""
-                width={400}
-                height={180}
-              />
-              <div className="mode-copy">
-                <h3>{title}</h3>
-                <p>{description}</p>
-                <p className="mode-objective">{objective}</p>
-                <div className="mode-action">
-                  <span>{difficulty}</span>
-                  <button
-                    type="button"
-                    aria-label={`Play ${title}`}
-                    onClick={() => onPlay(id)}
-                  >
-                    Play
-                  </button>
-                </div>
-              </div>
-            </article>
-          );
-        })}
+      <div className="featured-modes">
+        <article
+          className="featured-standard"
+          data-selected={!dailySelected && selected === 'standard'}
+        >
+          <h3>Standard</h3>
+          <button
+            type="button"
+            aria-label="Play Standard Game"
+            onClick={() => onPlay('standard')}
+          >
+            Play
+          </button>
+        </article>
+        <DailyChallengeCard
+          challenge={challenge}
+          result={dailyResult}
+          resultsUnavailable={dailyResultsUnavailable}
+          selected={dailySelected}
+          onPlay={() => onPlay('cleaner', true)}
+          onHistory={onDailyHistory}
+        />
       </div>
+      {redditGame && (
+        <details className="mode-rankings">
+          <summary>Daily leaderboard</summary>
+          <DailyRankings key={challenge.date} date={challenge.date} />
+        </details>
+      )}
+      <details className="mode-rankings more-modes">
+        <summary>More modes</summary>
+        <div className="mode-grid">
+          {modeOrder
+            .filter((id) => id !== 'standard')
+            .map((id) => (
+              <button
+                key={id}
+                type="button"
+                data-selected={!dailySelected && id === selected}
+                onClick={() => onPlay(id)}
+              >
+                {modes[id].title}
+              </button>
+            ))}
+        </div>
+      </details>
     </section>
   </div>
 );

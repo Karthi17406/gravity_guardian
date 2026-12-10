@@ -3464,3 +3464,94 @@ button {
 .daily-history p {
   margin: 6px 0 0;
 }
+
+.daily-leaderboard {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 0.8rem;
+  border: 1px solid rgba(156, 185, 148, 0.26);
+  border-radius: 0.75rem;
+  background: rgba(13, 25, 24, 0.62);
+  color: #e2ebd9;
+  font-size: 0.875rem;
+}
+
+.daily-challenge-card > .daily-leaderboard {
+  flex: 1 0 100%;
+}
+
+.result-panel[data-daily='true'] > * {
+  flex-shrink: 0;
+}
+
+.result-panel > .daily-leaderboard {
+  background: #263b31;
+}
+
+.daily-leaderboard > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.daily-leaderboard h4 {
+  margin: 0;
+  color: #e5efdc;
+  font-size: 0.875rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.daily-leaderboard time {
+  color: #b4c6ad;
+  font-size: 0.75rem;
+}
+
+.daily-leaderboard p {
+  margin: 0.35rem 0;
+}
+
+.daily-leaderboard table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.daily-leaderboard :is(th, td) {
+  padding: 0.35rem 0.4rem;
+  border-bottom: 1px solid rgba(156, 185, 148, 0.19);
+}
+
+.daily-leaderboard th {
+  color: #b4c6ad;
+  font-size: 0.75rem;
+}
+
+.daily-leaderboard :is(th, td):first-child {
+  width: 1%;
+}
+
+.daily-leaderboard :is(th, td):last-child {
+  width: 1%;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.daily-leaderboard td:nth-child(2) {
+  overflow-wrap: anywhere;
+}
+
+.daily-leaderboard tr[data-you='true'] {
+  background: rgba(154, 190, 135, 0.21);
+}
+
+.daily-leaderboard-you {
+  display: inline-block;
+  margin-inline-start: 0.4rem;
+  color: #c9dfad;
+  font-size: 0.75rem;
+}

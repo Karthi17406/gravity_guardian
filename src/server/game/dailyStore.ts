@@ -8,6 +8,7 @@ import {
   recordDailyResult,
   SHRINKING_BLACK_HOLE,
   type DailyChallenge,
+  type DailyLeaderboard,
   type DailyOverview,
   type DailyResult,
 } from '../../shared/dailyChallenge';
@@ -16,11 +17,14 @@ import { GameDataError } from './playerStore';
 
 type Database = Pick<
   typeof redis,
-  'get' | 'set' | 'watch' | 'hGet' | 'hGetAll'
+  'get' | 'set' | 'watch' | 'hGet' | 'hGetAll' | 'zScore'
 >;
 const resultKey = (owner: string) => `daily:results:${owner}`;
+const rankingKey = (date: string) => `leaderboard:daily:${date}`;
+const startLimitKey = (owner: string) => `daily:start-limit:${owner}`;
 const runKey = (id: string) => `run:daily:${id}`;
 const lifetime = 6 * 60 * 60 * 1000;
+const startCooldown = 1000;
 const validSession =
   /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const layout = roadDebris();
@@ -60,6 +64,8 @@ const inRange = (
   value >= minimum &&
   value <= maximum;
 
+// The server scores bounded client evidence. These checks do not replay the
+// physics, prove the route was played, or verify each frame of shrinking.
 const checkResult = (
   value: unknown,
   challenge: DailyChallenge,
@@ -174,8 +180,97 @@ export const createDailyStore = (db: Database, now = () => Date.now()) => ({
       .flatMap((stored) => parseResult(stored) ?? [])
       .sort((a, b) => b.date.localeCompare(a.date));
   },
+  async leaderboard(
+    resolveUsername: (id: string) => Promise<string | undefined>,
+    owner?: string,
+    date = dailyChallengeAt(now()).date
+  ): Promise<DailyLeaderboard> {
+    const key = rankingKey(date);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const transaction = await db.watch(key);
+      let stage: 'watching' | 'queued' | 'executed' = 'watching';
+      try {
+        await transaction.multi();
+        stage = 'queued';
+        // Redis reverse order sorts ties by descending lexicographic member ID.
+        // Subtracting ascending ZRANK from the size gives that same order.
+        await transaction.zRange(key, 0, 9, { by: 'rank', reverse: true });
+        await transaction.zCard(key);
+        if (owner) {
+          await transaction.zRank(key, owner);
+          await transaction.zScore(key, owner);
+        }
+        stage = 'executed';
+        let reply: unknown;
+        try {
+          reply = await transaction.exec();
+        } catch {
+          // Devvit may report a WATCH conflict as an RPC error.
+          continue;
+        }
+        if (!Array.isArray(reply) || !reply.length) continue;
+        const [range, total, ascendingRank, bestScore]: unknown[] = reply;
+        if (
+          !range ||
+          typeof range !== 'object' ||
+          !('members' in range) ||
+          !Array.isArray(range.members) ||
+          typeof total !== 'number'
+        )
+          throw new Error('Invalid daily ranking transaction response.');
+        const top = await Promise.all(
+          range.members.map(async (entry: unknown, index) => {
+            if (
+              !entry ||
+              typeof entry !== 'object' ||
+              !('member' in entry) ||
+              typeof entry.member !== 'string' ||
+              !('score' in entry) ||
+              typeof entry.score !== 'number'
+            )
+              throw new Error('Invalid daily ranking entry.');
+            const id = entry.member;
+            const username = await resolveUsername(id).catch(() => undefined);
+            return {
+              rank: index + 1,
+              username: username || 'Player',
+              bestScore: entry.score,
+              you: id === owner,
+            };
+          })
+        );
+        return {
+          date,
+          top,
+          personal:
+            owner &&
+            typeof ascendingRank === 'number' &&
+            ascendingRank >= 0 &&
+            ascendingRank < total &&
+            typeof bestScore === 'number'
+              ? { rank: total - ascendingRank, bestScore }
+              : null,
+          total,
+        };
+      } finally {
+        if (stage === 'watching') await transaction.unwatch();
+        if (stage === 'queued') await transaction.discard();
+      }
+    }
+    throw new GameDataError(503, 'busy', 'Rankings are updating. Try again.');
+  },
   async start(owner: string) {
     const startedAt = now();
+    const allowed = await db.set(startLimitKey(owner), '1', {
+      nx: true,
+      expiration: new Date(startedAt + startCooldown),
+    });
+    if (!allowed)
+      throw new GameDataError(
+        429,
+        'rate',
+        'Wait a moment before starting another daily run.'
+      );
     const challenge = dailyChallengeAt(startedAt);
     const sessionId = randomUUID();
     await db.set(
@@ -200,7 +295,8 @@ export const createDailyStore = (db: Database, now = () => Date.now()) => ({
         const stored = await db.get(key);
         const run = parseRun(stored);
         const elapsed = now() - (run?.startedAt ?? 0);
-        if (!run || run.owner !== owner || elapsed >= lifetime) throw expired();
+        if (!run || run.owner !== owner || elapsed < 0 || elapsed >= lifetime)
+          throw expired();
         const challenge = dailyChallengeAt(run.startedAt);
         const previousRaw = await db.hGet(results, challenge.date);
         const previous = parseResult(previousRaw);
@@ -218,6 +314,12 @@ export const createDailyStore = (db: Database, now = () => Date.now()) => ({
           verified.score,
           verified.completed
         );
+        const ranking = rankingKey(challenge.date);
+        // Older personal records enter the ranking on the next verified finish
+        // for that date. The personal hash is watched by every same-player save.
+        const rankedBest = await db.zScore(ranking, owner);
+        const updateRanking =
+          typeof rankedBest !== 'number' || result.bestScore > rankedBest;
         await transaction.multi();
         stage = 'queued';
         await transaction.hSet(results, {
@@ -226,6 +328,11 @@ export const createDailyStore = (db: Database, now = () => Date.now()) => ({
         await transaction.set(key, JSON.stringify({ ...run, saved: true }), {
           expiration: new Date(run.startedAt + lifetime),
         });
+        if (updateRanking)
+          await transaction.zAdd(ranking, {
+            member: owner,
+            score: result.bestScore,
+          });
         stage = 'executed';
         let reply: unknown;
         try {
@@ -239,7 +346,11 @@ export const createDailyStore = (db: Database, now = () => Date.now()) => ({
           throw error;
         }
         if (!Array.isArray(reply) || !reply.length) continue;
-        if (typeof reply[0] !== 'number' || reply[1] !== 'OK')
+        if (
+          typeof reply[0] !== 'number' ||
+          reply[1] !== 'OK' ||
+          (updateRanking && typeof reply[2] !== 'number')
+        )
           throw new Error('Invalid daily score transaction response.');
         return result;
       } finally {
