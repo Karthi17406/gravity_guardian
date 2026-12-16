@@ -2,7 +2,7 @@ name: Deploy standalone game to Pages
 
 on:
   push:
-    branches: [standalone-web]
+    branches: [main,standalone-web]
 
 concurrency:
   group: github-pages
